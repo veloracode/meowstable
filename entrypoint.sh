@@ -3,17 +3,30 @@
 # pinned Telemt binary, print the client links once, then run Telemt.
 #
 # Required/optional environment:
-#   USER_SECRET      32 hex chars. If empty, one is generated and printed
-#                    ONCE to the log. Set it explicitly for a stable link.
+#   USER_SECRET      32 hex chars. If empty, one is generated ONCE and
+#                    persisted to $DATA_DIR/secret (0600), then reused on
+#                    every later boot. Set it explicitly to control it.
+#   EXTRA_SECRETS    Comma list of name:secret pairs (name = lowercase
+#                    slug, secret = 32 hex) added as extra [access.users]
+#                    entries, so each group gets its own revocable links.
 #   AD_TAG           32 hex chars from @MTProxybot (optional).
 #   SPONSOR_ENABLED  "true" requires AD_TAG and enables use_middle_proxy.
 #   TLS_DOMAIN       FakeTLS SNI domain (default: www.microsoft.com).
+#   TLS_DOMAINS      Comma list of EXTRA FakeTLS SNI domains served
+#                    alongside TLS_DOMAIN (written as [censorship]
+#                    tls_domains, primary first). Add the OLD domain here
+#                    when rotating so old ee links keep working.
 #   UNKNOWN_SNI_MASK "true" writes unknown_sni_action = "mask" so clients
 #                    still holding an OLD ee link after an SNI rotation are
 #                    masked instead of dropped (default: off).
 #   TELEMT_API_PORT  Loopback port for Telemt's Control API ([server.api],
 #                    default 9277). panel.py polls it for real stats and
 #                    hot-applies settings; it is never exposed publicly.
+#   TELEMT_API_TOKEN Optional Bearer token for the Control API. When
+#                    set, the config requires it (auth_header) and
+#                    panel.py sends it on every API call.
+#   REQUIRE_SHA      "1" makes an empty TELEMT_SHA256 a hard boot
+#                    failure instead of a warning (see the pin block).
 #   PUBLIC_HOST      Public host/IP clients connect to (for printed links
 #                    and [general.links]). On Railway: the TCP proxy domain.
 #   PUBLIC_PORT      Public port clients connect to. On Railway: the TCP
@@ -44,7 +57,14 @@ set -eu
 TELEMT_VERSION="3.5.17"
 TELEMT_SHA256=""
 
-BIN_DIR="/usr/local/bin"
+# Hard gate (S8): an operator who sets REQUIRE_SHA=1 refuses to run a
+# binary whose checksum is not pinned — fail here, before anything else.
+if [ "${REQUIRE_SHA:-}" = "1" ] && [ -z "$TELEMT_SHA256" ]; then
+    printf '%s\n' "[meowstable] ERROR: REQUIRE_SHA=1 but TELEMT_SHA256 is empty — pin the checksum in entrypoint.sh or unset REQUIRE_SHA." >&2
+    exit 1
+fi
+
+BIN_DIR="${MEOWSTABLE_BIN_DIR:-/usr/local/bin}"
 CONFIG_NAME="telemt.toml"
 
 log() { printf '%s\n' "[meowstable] $*"; }
@@ -88,6 +108,16 @@ check_port() {
     fi
 }
 
+# Slug for EXTRA_SECRETS user names: lowercase letters, digits, "_" and
+# "-", starting with a letter or digit, max 32 chars. The name becomes a
+# TOML key under [access.users], so nothing else may reach the config.
+valid_slug() {
+    case "$1" in
+        ''|*[!a-z0-9_-]*|[-_]*) return 1 ;;
+    esac
+    [ "${#1}" -le 32 ]
+}
+
 # --- Panel-saved settings --------------------------------------------------
 # The admin panel (panel.py) saves operator changes to panel-settings.json
 # in the data dir. Apply them ONCE here, before any validation below, so
@@ -127,24 +157,78 @@ if isinstance(s.get("web_fqdn"), str):
     emit("WEB_FQDN", s["web_fqdn"])
 if isinstance(s.get("unknown_sni_mask"), bool):
     emit("UNKNOWN_SNI_MASK", "true" if s["unknown_sni_mask"] else "false")
+if isinstance(s.get("tls_domains"), list):
+    emit("TLS_DOMAINS", ",".join(
+        d for d in s["tls_domains"] if isinstance(d, str)))
+if isinstance(s.get("support_handle"), str):
+    emit("SUPPORT_HANDLE", s["support_handle"])
 PYEOF
 )"
     mv "$PANEL_SETTINGS_FILE" "$PANEL_SETTINGS_FILE.applied"
 fi
 
+# --- Data dir --------------------------------------------------------------
+# Resolved early: the persisted core secret and the panel settings live
+# here, and both are read before any config is generated.
+DATA_DIR="${DATA_DIR:-/data}"
+if ! mkdir -p "$DATA_DIR" 2>/dev/null || [ ! -w "$DATA_DIR" ]; then
+    DATA_DIR="/app/data"
+    mkdir -p "$DATA_DIR"
+fi
+CONFIG_PATH="$DATA_DIR/$CONFIG_NAME"
+
 # --- USER_SECRET -----------------------------------------------------------
+# Precedence: env wins; otherwise a secret persisted by an earlier boot
+# is reused; otherwise one is generated ONCE and persisted (0600) so a
+# redeploy can never silently rotate it and kill every distributed link.
 USER_SECRET="${USER_SECRET:-}"
+SECRET_FILE="$DATA_DIR/secret"
+if [ -z "$USER_SECRET" ] && [ -f "$SECRET_FILE" ]; then
+    USER_SECRET="$(tr -d ' \n\r' < "$SECRET_FILE")"
+    log "USER_SECRET loaded from persisted file $SECRET_FILE"
+fi
 if [ -z "$USER_SECRET" ]; then
     USER_SECRET="$(od -A n -t x1 -N 16 /dev/urandom | tr -d ' \n')"
+    ( umask 077; printf '%s' "$USER_SECRET" > "$SECRET_FILE" )
     log "=================================================================="
-    log "USER_SECRET was not set. Generated one for this run ONLY:"
+    log "USER_SECRET was not set. Generated one and persisted it to"
+    log "$SECRET_FILE — later boots reuse it, so links stay stable."
     log "  USER_SECRET=$USER_SECRET"
-    log "Set USER_SECRET in the service variables, or every restart will"
-    log "mint a new secret and break all distributed links."
+    log "For full control, set USER_SECRET in the service variables."
     log "=================================================================="
 fi
 is_hex32 "$USER_SECRET" || die "USER_SECRET must be exactly 32 hex characters."
 USER_SECRET="$(to_lower "$USER_SECRET")"
+
+# --- Extra secrets (per-group users) ---------------------------------------
+# EXTRA_SECRETS="family:<32hex>,friends:<32hex>" — each pair becomes an
+# extra [access.users] entry, so one group's leaked link can be revoked
+# without touching anyone else's. The name "user" is reserved for the
+# core secret above.
+EXTRA_USER_LINES=""
+if [ -n "${EXTRA_SECRETS:-}" ]; then
+    _seen_names=" "
+    _old_ifs="$IFS"; IFS=','
+    for _pair in $EXTRA_SECRETS; do
+        IFS="$_old_ifs"
+        [ -n "$_pair" ] || { IFS=','; continue; }
+        _name="${_pair%%:*}"
+        _secret="${_pair#*:}"
+        [ "$_name" != "$_pair" ] || die "EXTRA_SECRETS entry '$_pair' is not in name:secret form."
+        valid_slug "$_name" || die "EXTRA_SECRETS name '$_name' is not a valid slug (a-z, 0-9, _ and -, max 32 chars)."
+        [ "$_name" != "user" ] || die "EXTRA_SECRETS name 'user' is reserved for the core secret."
+        case "$_seen_names" in
+            *" $_name "*) die "EXTRA_SECRETS name '$_name' is used twice." ;;
+        esac
+        _seen_names="$_seen_names$_name "
+        is_hex32 "$_secret" || die "EXTRA_SECRETS secret for '$_name' must be exactly 32 hex characters."
+        EXTRA_USER_LINES="$EXTRA_USER_LINES
+$_name = \"$(to_lower "$_secret")\""
+        IFS=','
+    done
+    IFS="$_old_ifs"
+    unset _seen_names _old_ifs _pair _name _secret
+fi
 
 # --- Sponsor ---------------------------------------------------------------
 SPONSOR_ENABLED="${SPONSOR_ENABLED:-false}"
@@ -168,6 +252,42 @@ case "$TLS_DOMAIN" in
     *) die "TLS_DOMAIN '$TLS_DOMAIN' must be a domain name containing a dot." ;;
 esac
 
+# --- Extra TLS domains (tls_domains) ---------------------------------------
+# TLS_DOMAINS is a comma list of ADDITIONAL SNI domains served next to
+# TLS_DOMAIN. Telemt merges them into [censorship] tls_domains with the
+# primary first. Rotation softener: before changing TLS_DOMAIN, put the
+# OLD domain here — old ee links then keep authenticating (Telemt's own
+# documented advice). Normalized back into TLS_DOMAINS (deduplicated,
+# primary removed) so panel.py sees exactly what was configured.
+TLS_DOMAINS="${TLS_DOMAINS:-}"
+_tls_extras=""
+if [ -n "$TLS_DOMAINS" ]; then
+    _old_ifs="$IFS"; IFS=','
+    for _d in $TLS_DOMAINS; do
+        IFS="$_old_ifs"
+        # trim surrounding spaces
+        _d="$(printf '%s' "$_d" | sed 's/^ *//; s/ *$//')"
+        if [ -n "$_d" ]; then
+            valid_hostname "$_d" || die "TLS_DOMAINS entry '$_d' is not a valid domain name."
+            case "$_d" in
+                *.*) : ;;
+                *) die "TLS_DOMAINS entry '$_d' must be a domain name containing a dot." ;;
+            esac
+            if [ "$_d" != "$TLS_DOMAIN" ]; then
+                case ",$_tls_extras," in
+                    *",$_d,"*) : ;;
+                    *) _tls_extras="${_tls_extras:+$_tls_extras,}$_d" ;;
+                esac
+            fi
+        fi
+        IFS=','
+    done
+    IFS="$_old_ifs"
+    unset _old_ifs _d
+fi
+TLS_DOMAINS="$_tls_extras"
+unset _tls_extras
+
 # --- Ports -----------------------------------------------------------------
 MTPROXY_PORT="${MTPROXY_PORT:-3128}"
 check_port MTPROXY_PORT "$MTPROXY_PORT"
@@ -186,6 +306,22 @@ fi
 TELEMT_API_PORT="${TELEMT_API_PORT:-9277}"
 check_port TELEMT_API_PORT "$TELEMT_API_PORT"
 UNKNOWN_SNI_MASK="${UNKNOWN_SNI_MASK:-false}"
+
+# --- Control API token -----------------------------------------------------
+# Optional Bearer token for [server.api]. It lands inside a quoted TOML
+# string as part of auth_header, so restrict it to the Bearer-safe
+# alphabet (this also keeps quotes/newlines out of the config).
+TELEMT_API_TOKEN="${TELEMT_API_TOKEN:-}"
+if [ -n "$TELEMT_API_TOKEN" ]; then
+    case "$TELEMT_API_TOKEN" in
+        *[!A-Za-z0-9._~+/=-]*) die "TELEMT_API_TOKEN contains characters outside the Bearer-safe set (A-Z a-z 0-9 . _ ~ + / = -)." ;;
+    esac
+    [ "${#TELEMT_API_TOKEN}" -le 256 ] || die "TELEMT_API_TOKEN is too long (max 256 chars)."
+fi
+
+# Panel-only display value (support handle shown on the landing page
+# and the printable QR sheet); validated by panel.py, passed through.
+SUPPORT_HANDLE="${SUPPORT_HANDLE:-}"
 
 # --- WEB lane --------------------------------------------------------------
 WEB_ENABLED="${WEB_ENABLED:-false}"
@@ -214,14 +350,6 @@ if is_true "$WEB_ENABLED"; then
         *[!0-9.]*) die "WEB_PUBLIC_IP must be an IPv4 address (IPv6 public_addr is not supported by this kit)." ;;
     esac
 fi
-
-# --- Data dir --------------------------------------------------------------
-DATA_DIR="${DATA_DIR:-/data}"
-if ! mkdir -p "$DATA_DIR" 2>/dev/null || [ ! -w "$DATA_DIR" ]; then
-    DATA_DIR="/app/data"
-    mkdir -p "$DATA_DIR"
-fi
-CONFIG_PATH="$DATA_DIR/$CONFIG_NAME"
 
 # --- Generate telemt.toml --------------------------------------------------
 {
@@ -258,10 +386,31 @@ listen_addr_ipv4 = "0.0.0.0"
 enabled = true
 listen = "127.0.0.1:$TELEMT_API_PORT"
 whitelist = ["127.0.0.1/32", "::1/128"]
+EOF
+    # NOTE: read_only is deliberately NOT set. panel.py hot-applies
+    # saved settings via POST /v1/system/reload, which is a write; the
+    # API's protection is the loopback bind + loopback whitelist above
+    # plus this optional Bearer token (auth_header).
+    if [ -n "$TELEMT_API_TOKEN" ]; then
+        printf 'auth_header = "Bearer %s"\n' "$TELEMT_API_TOKEN"
+    fi
+    cat <<EOF
 
 [censorship]
 tls_domain = "$TLS_DOMAIN"
 EOF
+    if [ -n "$TLS_DOMAINS" ]; then
+        # tls_domains: primary first, then the extras — Telemt serves
+        # ee links for every listed domain at once.
+        _toml_list="\"$TLS_DOMAIN\""
+        _old_ifs="$IFS"; IFS=','
+        for _d in $TLS_DOMAINS; do
+            _toml_list="$_toml_list, \"$_d\""
+        done
+        IFS="$_old_ifs"
+        printf 'tls_domains = [%s]\n' "$_toml_list"
+        unset _toml_list _old_ifs _d
+    fi
     if is_true "$UNKNOWN_SNI_MASK"; then
         printf 'unknown_sni_action = "mask"\n'
     fi
@@ -270,6 +419,9 @@ EOF
 [access.users]
 user = "$USER_SECRET"
 EOF
+    if [ -n "$EXTRA_USER_LINES" ]; then
+        printf '%s\n' "$EXTRA_USER_LINES"
+    fi
     if is_true "$WEB_ENABLED"; then
         cat <<EOF
 
@@ -312,6 +464,26 @@ log "=================================================================="
 log "Client links (host/port are placeholders until PUBLIC_HOST/PUBLIC_PORT are set):"
 printf '[meowstable]   ee (FakeTLS): tg://proxy?server=%s&port=%s&secret=%s\n' "$display_host" "$display_port" "$ee_value"
 printf '[meowstable]   dd (secure) : tg://proxy?server=%s&port=%s&secret=%s\n' "$display_host" "$display_port" "$dd_value"
+if [ -n "$TLS_DOMAINS" ]; then
+    _old_ifs="$IFS"; IFS=','
+    for _d in $TLS_DOMAINS; do
+        IFS="$_old_ifs"
+        _hex="$(printf '%s' "$_d" | od -A n -t x1 | tr -d ' \n')"
+        printf '[meowstable]   ee (%s): tg://proxy?server=%s&port=%s&secret=ee%s%s\n' "$_d" "$display_host" "$display_port" "$USER_SECRET" "$_hex"
+        IFS=','
+    done
+    IFS="$_old_ifs"
+    unset _old_ifs _d _hex
+fi
+if [ -n "$EXTRA_USER_LINES" ]; then
+    printf '%s\n' "$EXTRA_USER_LINES" | while IFS= read -r _line; do
+        [ -n "$_line" ] || continue
+        _n="${_line%% =*}"
+        _s="$(printf '%s' "$_line" | sed 's/^[^"]*"\([^"]*\)".*/\1/')"
+        printf '[meowstable]   ee [%s]: tg://proxy?server=%s&port=%s&secret=ee%s%s\n' "$_n" "$display_host" "$display_port" "$_s" "$hex_domain"
+        printf '[meowstable]   dd [%s]: tg://proxy?server=%s&port=%s&secret=dd%s\n' "$_n" "$display_host" "$display_port" "$_s"
+    done
+fi
 if is_true "$WEB_ENABLED"; then
     printf '[meowstable]   WEB         : tg://webproxy?server=%s&secret=%s\n' "$WEB_FQDN" "$dd_value"
     log "Telemt also prints the authoritative WEB link at startup; prefer it."
@@ -327,18 +499,23 @@ fi
 # Started BEFORE the Telemt download so /health answers during the
 # download too; a slow or blocked GitHub download must not leave the
 # service without a health endpoint for Railway's whole check window.
+PANEL_PID=""
 if [ -n "$PANEL_PORT" ]; then
     PANEL_PORT="$PANEL_PORT" WEB_RELAY_PORT="$WEB_PORT" WEB_ENABLED="$WEB_ENABLED" \
     WEB_FQDN="$WEB_FQDN" DECOY_DIR="/app/decoy" \
     USER_SECRET="$USER_SECRET" PUBLIC_HOST="$PUBLIC_HOST" PUBLIC_PORT="$PUBLIC_PORT" \
     RAILWAY_TCP_PROXY_DOMAIN="${RAILWAY_TCP_PROXY_DOMAIN:-}" \
     RAILWAY_TCP_PROXY_PORT="${RAILWAY_TCP_PROXY_PORT:-}" \
-    TLS_DOMAIN="$TLS_DOMAIN" AD_TAG="$AD_TAG" SPONSOR_ENABLED="$SPONSOR_ENABLED" \
+    TLS_DOMAIN="$TLS_DOMAIN" TLS_DOMAINS="$TLS_DOMAINS" AD_TAG="$AD_TAG" \
+    SPONSOR_ENABLED="$SPONSOR_ENABLED" EXTRA_SECRETS="${EXTRA_SECRETS:-}" \
+    SUPPORT_HANDLE="$SUPPORT_HANDLE" \
     MTPROXY_PORT="$MTPROXY_PORT" DATA_DIR="$DATA_DIR" \
-    TELEMT_API_PORT="$TELEMT_API_PORT" UNKNOWN_SNI_MASK="$UNKNOWN_SNI_MASK" \
+    TELEMT_API_PORT="$TELEMT_API_PORT" TELEMT_API_TOKEN="$TELEMT_API_TOKEN" \
+    UNKNOWN_SNI_MASK="$UNKNOWN_SNI_MASK" \
     PANEL_PASSWORD="${PANEL_PASSWORD:-}" PANEL_SETTINGS_FILE="$PANEL_SETTINGS_FILE" \
     TELEMT_VERSION="$TELEMT_VERSION" \
     python3 /app/panel.py &
+    PANEL_PID=$!
     log "Panel/health server on port $PANEL_PORT (WEB relay -> 127.0.0.1:$WEB_PORT)"
 fi
 
@@ -378,4 +555,22 @@ fi
 log "Telemt binary: $("$BIN_DIR/telemt" --version 2>/dev/null || echo "version output unavailable")"
 
 cd "$DATA_DIR"
+if [ -n "$PANEL_PID" ]; then
+    # Supervision (S2): the panel doubles as the engine's canary — it
+    # exits non-zero when the Control API stays dead — so whichever of
+    # the two processes dies first takes the service down with a
+    # non-zero status and the platform (Railway) restarts everything.
+    # Without a panel there is nothing to supervise with, and Telemt
+    # simply replaces this shell via exec, exactly as before.
+    "$BIN_DIR/telemt" "$CONFIG_PATH" &
+    TELEMT_PID=$!
+    _status=0
+    wait -n "$TELEMT_PID" "$PANEL_PID" || _status=$?
+    kill "$TELEMT_PID" "$PANEL_PID" 2>/dev/null || true
+    wait "$TELEMT_PID" 2>/dev/null || true
+    wait "$PANEL_PID" 2>/dev/null || true
+    if [ "$_status" -eq 0 ]; then _status=1; fi
+    log "A supervised process exited; shutting down with status $_status so the platform restarts the service."
+    exit "$_status"
+fi
 exec "$BIN_DIR/telemt" "$CONFIG_PATH"

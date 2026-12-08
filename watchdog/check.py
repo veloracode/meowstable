@@ -8,6 +8,16 @@ status. Design rules:
   * An endpoint is marked "down" only after 2 CONSECUTIVE failed runs,
     so one flaky check never alarms users. Fail counters persist in a
     small state file (WATCHDOG_STATE).
+  * Recovery is damped the same way: an endpoint decided "down" flips
+    back to "up" only after 2 consecutive successful runs, so a
+    flapping endpoint does not spam up/down transitions.
+  * After 6 consecutive failed runs the alert escalates (once) to the
+    "redeploy by hand" wording and the landing state gains a
+    `long_down` list — the platform may have stopped restarting the
+    service, and no automation here can fix that.
+  * The panel check prefers the panel's deep health endpoint
+    (/health/deep: is the Telemt Control API itself alive?) and falls
+    back to the shallow /health on panels too old to have it.
   * Status transitions (up->down, down->up) optionally trigger a
     Telegram alert (TG_BOT_TOKEN + TG_CHAT_ID); unset = no alerts.
   * The gist is updated in place via the GitHub API (GIST_TOKEN,
@@ -42,6 +52,8 @@ from datetime import datetime, timezone
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAIL_THRESHOLD = 2
+RECOVERY_THRESHOLD = 2
+LONG_DOWN_THRESHOLD = 6
 TIMEOUT = 8
 
 
@@ -128,11 +140,50 @@ def check_web(state):
     return http_check(f"https://{fqdn}/", 200)
 
 
+def http_json(url):
+    """GET a URL and parse a JSON object body. Returns (status, obj);
+    obj is None when the body is not a JSON object, and (None, None)
+    on any transport error."""
+    try:
+        parts = urlparse(url)
+        if parts.scheme == "https":
+            conn = http.client.HTTPSConnection(
+                parts.hostname, parts.port, timeout=TIMEOUT,
+                context=ssl.create_default_context())
+        else:
+            conn = http.client.HTTPConnection(
+                parts.hostname, parts.port, timeout=TIMEOUT)
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
+        conn.request("GET", path, headers={"User-Agent": "meowstable-watchdog"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        status = resp.status
+        conn.close()
+    except Exception:
+        return None, None
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return status, None
+    return status, obj if isinstance(obj, dict) else None
+
+
 def check_panel(state):
     url = state.get("panel_url")
     if not url:
         return None
-    return http_check(url.rstrip("/") + "/health", 200)
+    base = url.rstrip("/")
+    # Deep health first (S3): /health/deep reports whether the Telemt
+    # Control API itself answers — a wedged engine behind a live panel
+    # is down here even though the shallow /health still answers 200.
+    # Panels too old to have the endpoint answer non-JSON (or 404);
+    # fall back to the shallow check for those.
+    _, obj = http_json(base + "/health/deep")
+    if obj is not None and isinstance(obj.get("engine_api"), bool):
+        return obj["engine_api"]
+    return http_check(base + "/health", 200)
 
 
 CHECKS = {"native": check_native, "web": check_web, "panel": check_panel}
@@ -212,10 +263,21 @@ def main():
     prev_status = persisted.get("_status")
     if not isinstance(prev_status, dict):
         prev_status = {}
+    prev_up = persisted.get("_up")
+    if not isinstance(prev_up, dict):
+        prev_up = {}
+    up_counters = {k: v for k, v in prev_up.items() if isinstance(v, int)}
+    escalated = persisted.get("_escalated")
+    if not isinstance(escalated, list):
+        escalated = []
     old_status = dict(state.get("status") or {})
     new_status = dict(old_status)
     transitions = []
+    escalations = []
+    long_down = []
     decided_map = {}
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lane_checked = dict(state.get("lane_checked") or {})
 
     for name, fn in CHECKS.items():
         result = fn(state)
@@ -224,22 +286,42 @@ def main():
         baseline = prev_status.get(name, old_status.get(name, "unknown"))
         if result:
             counters[name] = 0
-            decided = "up"
+            up_counters[name] = up_counters.get(name, 0) + 1
+            # Flap damping: a decided "down" needs RECOVERY_THRESHOLD
+            # consecutive successes before it is published as "up"
+            # again; anything else would flap the landing and alerts.
+            if baseline == "down" and up_counters[name] < RECOVERY_THRESHOLD:
+                decided = "down"
+            else:
+                decided = "up"
+            if decided == "up" and name in escalated:
+                escalated.remove(name)
         else:
+            up_counters[name] = 0
             counters[name] = counters.get(name, 0) + 1
             decided = "down" if counters[name] >= FAIL_THRESHOLD else baseline
+            if (counters[name] >= LONG_DOWN_THRESHOLD and decided == "down"
+                    and name not in escalated):
+                escalated.append(name)
+                escalations.append(name)
         decided_map[name] = decided
         if decided != baseline:
             transitions.append((name, baseline, decided))
         if name in ("native", "web"):  # panel is alert-only, not published
             new_status[name] = decided
+            lane_checked[name] = now
+            if name in escalated:
+                long_down.append(name)
 
     state["status"] = new_status
-    state["last_checked"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["long_down"] = long_down
+    state["lane_checked"] = lane_checked
+    state["last_checked"] = now
     write_json(state_path, state)
     merged_status = dict(prev_status)
     merged_status.update(decided_map)
-    write_json(watchdog_path, {**counters, "_status": merged_status})
+    write_json(watchdog_path, {**counters, "_status": merged_status,
+                               "_up": up_counters, "_escalated": escalated})
 
     rendered = landing_gen.render(state)
 
@@ -256,17 +338,26 @@ def main():
         print(rendered)
 
     tg_token, tg_chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
-    if transitions and tg_token and tg_chat:
-        text = "\n".join(
-            f"MeowStable: {name} {old} -> {new}" for name, old, new in transitions
-        )
+    alert_lines = [
+        f"MeowStable: {name} {old} -> {new}" for name, old, new in transitions
+    ]
+    alert_lines += [
+        f"MeowStable: {name} still down after {counters.get(name, 0)} "
+        "consecutive failed checks — the platform may have stopped "
+        "restarting it; redeploy by hand"
+        for name in escalations
+    ]
+    if alert_lines and tg_token and tg_chat:
         try:
-            send_telegram(tg_token, tg_chat, text)
+            send_telegram(tg_token, tg_chat, "\n".join(alert_lines))
         except Exception as exc:  # alerts must never fail the run
             print(f"watchdog: telegram alert failed: {exc}", file=sys.stderr)
 
     for name, old, new in transitions:
         print(f"watchdog: transition {name}: {old} -> {new}")
+    for name in escalations:
+        print(f"watchdog: escalation {name}: down for "
+              f"{counters.get(name, 0)} consecutive runs — redeploy by hand")
     return 0
 
 

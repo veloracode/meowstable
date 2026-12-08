@@ -43,6 +43,19 @@ USER_SECRET). /panel/api/version compares the pinned TELEMT_VERSION
 with the latest GitHub release — only when the operator clicks the
 check button in the UI; nothing polls in the background.
 
+Round v3 additions: the panel is also the engine's canary — a
+background thread polls the Control API /v1/health and, after a boot
+grace period plus several consecutive failures, exits the process
+non-zero so entrypoint.sh tears the service down and the platform
+restarts it (disabled with PANEL_CANARY=0). A second thread snapshots
+/v1/stats/summary every few minutes into a bounded JSONL history on
+the data dir, served at /panel/api/history for the dashboard chart.
+/health/deep exposes booleans only (engine API, WEB configured,
+settings pending) for the watchdog. /panel/api/doctor runs the
+on-demand health checklist. Settings gained tls_domains (extra SNI
+domains; one ee link per domain), support_handle and the sponsor
+checklist ticks; EXTRA_SECRETS env users get their own link cards.
+
 The default Telemt WEB carrier is "https" (plain HTTP requests + long
 polling), which this simple relay supports. WebSocket carriers are NOT
 relayed here; they would need a terminator that preserves Upgrade headers
@@ -84,9 +97,28 @@ USER_SECRET = os.environ.get("USER_SECRET", "").lower()
 
 # Telemt Control API: loopback only (entrypoint.sh binds [server.api]
 # to 127.0.0.1 with a loopback whitelist). TELEMT_API_PORT must match
-# the port entrypoint.sh wrote into telemt.toml.
+# the port entrypoint.sh wrote into telemt.toml. When TELEMT_API_TOKEN
+# is set, entrypoint.sh writes it as the API's auth_header and every
+# request below sends it as a Bearer Authorization header.
 TELEMT_API_PORT = int(os.environ.get("TELEMT_API_PORT", "9277"))
+TELEMT_API_TOKEN = os.environ.get("TELEMT_API_TOKEN", "")
 TELEMT_API_TIMEOUT = 2.0
+
+# Canary (S2): poll /v1/health every CANARY_INTERVAL seconds; only
+# failures after CANARY_GRACE seconds of uptime count; CANARY_STRIKES
+# consecutive counted failures exit the process non-zero. Disable with
+# PANEL_CANARY=0 (e.g. panel-only local runs).
+CANARY_ENABLED = os.environ.get("PANEL_CANARY", "1") != "0"
+CANARY_INTERVAL = float(os.environ.get("PANEL_CANARY_INTERVAL", "30"))
+CANARY_GRACE = float(os.environ.get("PANEL_CANARY_GRACE", "120"))
+CANARY_STRIKES = int(os.environ.get("PANEL_CANARY_STRIKES", "5"))
+
+# Traffic history (S5): one summary snapshot every HISTORY_INTERVAL
+# seconds into a JSONL ring on the data dir, capped at
+# HISTORY_MAX_POINTS points (~7 days at the default 5-minute cadence).
+HISTORY_INTERVAL = float(os.environ.get("PANEL_HISTORY_INTERVAL", "300"))
+HISTORY_MAX_POINTS = int(os.environ.get("PANEL_HISTORY_MAX_POINTS", "2016"))
+HISTORY_FILE_NAME = "traffic-history.jsonl"
 # Manual version check only (A9): the operator clicks, we fetch once.
 LATEST_RELEASE_URL = os.environ.get(
     "TELEMT_LATEST_URL",
@@ -130,6 +162,70 @@ def valid_hostname(name):
         if not re.fullmatch(r"[A-Za-z0-9-]+", label):
             return False
     return True
+
+
+def parse_domain_list(value):
+    """Normalize an SNI extras list: accepts a list or a comma string,
+    trims blanks, drops invalid entries and duplicates. Validation for
+    user input lives in validate_settings; this is for env baselines
+    (entrypoint.sh already validated those) and stored settings."""
+    if isinstance(value, str):
+        items = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        items = [str(v) for v in value]
+    else:
+        return []
+    out = []
+    for item in items:
+        item = item.strip()
+        if item and valid_hostname(item) and "." in item and item not in out:
+            out.append(item)
+    return out
+
+
+def valid_slug(name):
+    """Mirror of entrypoint.sh valid_slug for EXTRA_SECRETS names."""
+    return bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name or ""))
+
+
+def parse_extra_secrets(value):
+    """Parse the EXTRA_SECRETS env ("name:secret,...") into a list of
+    {"name", "secret"} dicts. Invalid entries are skipped: entrypoint.sh
+    refuses to boot on them, so anything reaching the panel is valid;
+    skipping here only protects panel-only local runs."""
+    out = []
+    for pair in str(value or "").split(","):
+        pair = pair.strip()
+        if not pair or ":" not in pair:
+            continue
+        name, secret = pair.split(":", 1)
+        name = name.strip()
+        secret = secret.strip().lower()
+        if valid_slug(name) and name != "user" and is_hex32(secret):
+            if all(u["name"] != name for u in out):
+                out.append({"name": name, "secret": secret})
+    return out
+
+
+EXTRA_USERS = parse_extra_secrets(os.environ.get("EXTRA_SECRETS", ""))
+
+# Telegram usernames: 5-32 chars, letters/digits/underscore, starting
+# with a letter. Accepts "@name", "t.me/name" or "https://t.me/name"
+# and normalizes to "@name"; "" stays "" (feature off).
+_SUPPORT_HANDLE_RE = re.compile(
+    r"^(?:https?://)?(?:t\.me/)?@?([A-Za-z][A-Za-z0-9_]{4,31})$")
+
+
+def normalize_support_handle(value):
+    """Return the normalized "@name" form, "" for empty input, or None
+    when the value is not a plausible Telegram username/URL."""
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    match = _SUPPORT_HANDLE_RE.match(value)
+    if not match:
+        return None
+    return "@" + match.group(1)
 
 
 def data_dir():
@@ -181,15 +277,28 @@ def effective_settings():
         "sponsor_enabled": is_true(os.environ.get("SPONSOR_ENABLED", "false")),
         "ad_tag": os.environ.get("AD_TAG", "").lower(),
         "tls_domain": os.environ.get("TLS_DOMAIN", "www.microsoft.com"),
+        "tls_domains": parse_domain_list(os.environ.get("TLS_DOMAINS", "")),
         "web_enabled": is_true(os.environ.get("WEB_ENABLED", "false")),
         "web_fqdn": os.environ.get("WEB_FQDN", ""),
         "unknown_sni_mask": is_true(os.environ.get("UNKNOWN_SNI_MASK", "false")),
+        "support_handle": normalize_support_handle(
+            os.environ.get("SUPPORT_HANDLE", "")) or "",
+        "promotion_done": False,
+        "sponsor_tested": False,
     }
     for layer in (applied, pending):
         for key in eff:
             if key in layer and layer[key] not in (None, ""):
                 eff[key] = layer[key]
     eff["ad_tag"] = str(eff["ad_tag"]).lower()
+    eff["tls_domains"] = [
+        d for d in parse_domain_list(eff["tls_domains"])
+        if d != eff["tls_domain"]
+    ]
+    eff["support_handle"] = normalize_support_handle(
+        eff["support_handle"]) or ""
+    eff["promotion_done"] = bool(eff["promotion_done"])
+    eff["sponsor_tested"] = bool(eff["sponsor_tested"])
     eff["restart_required"] = bool(pending)
     return eff
 
@@ -216,13 +325,46 @@ def validate_settings(data):
     if web_enabled:
         if not valid_hostname(web_fqdn) or "." not in web_fqdn:
             errors.append("web_enabled requires web_fqdn to be a valid fully qualified domain")
+
+    # Extra SNI domains (tls_domains): same hostname rule as the
+    # primary; the primary itself and duplicates are dropped, and the
+    # list is capped so a paste error cannot grow the config without
+    # bound.
+    raw_domains = data.get("tls_domains", [])
+    if isinstance(raw_domains, str):
+        raw_domains = raw_domains.split(",")
+    if not isinstance(raw_domains, (list, tuple)):
+        errors.append("tls_domains must be a list of domain names")
+        raw_domains = []
+    tls_domains = []
+    for item in raw_domains:
+        item = str(item or "").strip()
+        if not item:
+            continue
+        if not valid_hostname(item) or "." not in item:
+            errors.append("tls_domains entry %r is not a valid domain name" % item)
+        elif item != tls_domain and item not in tls_domains:
+            tls_domains.append(item)
+    if len(tls_domains) > 8:
+        errors.append("tls_domains is limited to 8 extra domains")
+        tls_domains = tls_domains[:8]
+
+    support_handle = normalize_support_handle(data.get("support_handle", ""))
+    if support_handle is None:
+        errors.append("support_handle must be a Telegram username (@name) or t.me link")
+        support_handle = ""
+
     settings = {
         "sponsor_enabled": sponsor_enabled,
         "ad_tag": ad_tag,
         "tls_domain": tls_domain,
+        "tls_domains": tls_domains,
         "web_enabled": web_enabled,
         "web_fqdn": web_fqdn,
         "unknown_sni_mask": unknown_sni_mask,
+        "support_handle": support_handle,
+        "promotion_done": bool(data.get("promotion_done", False)),
+        "sponsor_tested": bool(data.get("sponsor_tested", False)),
     }
     return settings, errors
 
@@ -247,19 +389,49 @@ def public_endpoint():
     return host, port
 
 
+def _ee_link(host, port, secret, domain):
+    return ("tg://proxy?server=%s&port=%s&secret=ee%s%s"
+            % (host, port, secret, domain.encode("ascii").hex()))
+
+
+def _dd_link(host, port, secret):
+    return "tg://proxy?server=%s&port=%s&secret=dd%s" % (host, port, secret)
+
+
 def build_links(eff):
     host, port = public_endpoint()
-    links = {"configured": bool(USER_SECRET and host and port)}
+    links = {"configured": bool(USER_SECRET and host and port),
+             "support_handle": eff["support_handle"]}
     if USER_SECRET:
-        domain_hex = eff["tls_domain"].encode("ascii").hex()
-        links["ee"] = ("tg://proxy?server=%s&port=%s&secret=ee%s%s"
-                       % (host, port, USER_SECRET, domain_hex)) if host and port else None
-        links["dd"] = ("tg://proxy?server=%s&port=%s&secret=dd%s"
-                       % (host, port, USER_SECRET)) if host and port else None
+        links["ee"] = (_ee_link(host, port, USER_SECRET, eff["tls_domain"])
+                       if host and port else None)
+        links["dd"] = (_dd_link(host, port, USER_SECRET)
+                       if host and port else None)
         links["web"] = ("tg://webproxy?server=%s&secret=dd%s"
                         % (eff["web_fqdn"], USER_SECRET)) if eff["web_fqdn"] else None
+        # One ee link per served SNI domain (primary first, marked);
+        # Telemt serves all of them simultaneously via tls_domains.
+        domains = [eff["tls_domain"]] + list(eff["tls_domains"])
+        links["ee_links"] = [
+            {"domain": domain,
+             "primary": domain == eff["tls_domain"],
+             "link": (_ee_link(host, port, USER_SECRET, domain)
+                      if host and port else None)}
+            for domain in domains
+        ]
+        # Per-group links for EXTRA_SECRETS users (ee uses the primary
+        # SNI domain, like the core user's link).
+        links["extras"] = [
+            {"name": user["name"],
+             "ee": (_ee_link(host, port, user["secret"], eff["tls_domain"])
+                    if host and port else None),
+             "dd": (_dd_link(host, port, user["secret"])
+                    if host and port else None)}
+            for user in EXTRA_USERS
+        ]
     else:
-        links.update({"ee": None, "dd": None, "web": None})
+        links.update({"ee": None, "dd": None, "web": None,
+                      "ee_links": [], "extras": []})
     return links
 
 
@@ -267,6 +439,26 @@ def engine_up():
     try:
         with socket.create_connection(("127.0.0.1", MTPROXY_PORT), timeout=1.5):
             return True
+    except OSError:
+        return False
+
+
+def _dns_resolves(hostname):
+    try:
+        socket.getaddrinfo(hostname, None)
+        return True
+    except OSError:
+        return False
+
+
+def _http_ok(host, port, path):
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=2)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        return resp.status == 200
     except OSError:
         return False
 
@@ -284,10 +476,13 @@ def engine_up():
 def _telemt_api_request(method, path, timeout=TELEMT_API_TIMEOUT):
     """One Control API call; returns the unwrapped `data` member (or {}
     for an accepted empty-body response), None on any failure."""
+    headers = {}
+    if TELEMT_API_TOKEN:
+        headers["Authorization"] = "Bearer " + TELEMT_API_TOKEN
     try:
         conn = http.client.HTTPConnection("127.0.0.1", TELEMT_API_PORT,
                                           timeout=timeout)
-        conn.request(method, path)
+        conn.request(method, path, headers=headers)
         resp = conn.getresponse()
         status = resp.status
         raw = resp.read()
@@ -314,6 +509,95 @@ def telemt_api_reload():
     """Ask Telemt to hot-reload its config. True only when the API
     accepted the request; the caller keeps the restart fallback."""
     return _telemt_api_request("POST", "/v1/system/reload") is not None
+
+
+def telemt_api_health():
+    """True when the Control API answers /v1/health. This is the
+    canary/deep-health signal: it proves the engine's event loop is
+    alive, which a bare TCP accept cannot."""
+    return _telemt_api_request("GET", "/v1/health") is not None
+
+
+# --- traffic history (S5) ----------------------------------------------------
+
+def history_path():
+    return os.path.join(data_dir(), HISTORY_FILE_NAME)
+
+
+def history_append(point):
+    """Append one snapshot to the JSONL ring, trimming to the cap.
+    Best-effort: history must never take the panel down."""
+    try:
+        path = history_path()
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(point, sort_keys=True) + "\n")
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = fh.readlines()
+        if len(lines) > HISTORY_MAX_POINTS:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.writelines(lines[-HISTORY_MAX_POINTS:])
+            os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def history_read():
+    points = []
+    try:
+        with open(history_path(), "r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    point = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(point, dict) and "ts" in point:
+                    points.append(point)
+    except OSError:
+        pass
+    return points[-HISTORY_MAX_POINTS:]
+
+
+def _history_loop():
+    while True:
+        time.sleep(HISTORY_INTERVAL)
+        stats = telemt_stats()
+        if stats is None:
+            continue  # API down: leave a gap, never a fabricated point
+        history_append({
+            "ts": int(time.time()),
+            "total_octets": stats.get("total_octets"),
+            "connections_total": stats.get("connections_total"),
+            "active_connections": stats.get("active_connections"),
+        })
+
+
+# --- canary (S2) ---------------------------------------------------------------
+
+def _canary_loop():
+    """Panel-as-canary: when the Control API stays dead past the boot
+    grace period, exit non-zero so entrypoint.sh tears the service
+    down and the platform restarts it. The decision is logged first —
+    the Railway log must say WHY the service restarted."""
+    fails = 0
+    while True:
+        time.sleep(CANARY_INTERVAL)
+        if time.time() - STARTED_AT < CANARY_GRACE:
+            continue  # boot grace: Telemt may still be downloading/starting
+        if telemt_api_health():
+            fails = 0
+            continue
+        fails += 1
+        sys.stderr.write(
+            "[panel] canary: Telemt Control API /v1/health failed "
+            "(%d/%d)\n" % (fails, CANARY_STRIKES))
+        sys.stderr.flush()
+        if fails >= CANARY_STRIKES:
+            sys.stderr.write(
+                "[panel] canary: engine API dead after grace period; "
+                "exiting non-zero so the service is restarted\n")
+            sys.stderr.flush()
+            os._exit(3)
 
 
 def telemt_stats():
@@ -603,16 +887,25 @@ class PanelHandler(BaseHTTPRequestHandler):
         with _state_lock:
             _sessions[token] = time.time() + SESSION_TTL
             _login_fails.pop(ip, None)
+        self._send_json(200, {"ok": True},
+                        [("Set-Cookie", self._session_cookie(token, SESSION_TTL))])
+
+    def _session_cookie(self, value, max_age):
+        # Secure is set when the edge says the client leg is HTTPS
+        # (Railway terminates TLS and forwards X-Forwarded-Proto);
+        # plain-HTTP local use keeps working without it.
         cookie = "%s=%s; HttpOnly; Path=/; SameSite=Strict; Max-Age=%d" % (
-            SESSION_COOKIE, token, SESSION_TTL)
-        self._send_json(200, {"ok": True}, [("Set-Cookie", cookie)])
+            SESSION_COOKIE, value, max_age)
+        if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+            cookie += "; Secure"
+        return cookie
 
     def _api_logout(self):
         token = self._session_token()
         with _state_lock:
             _sessions.pop(token, None)
-        cookie = "%s=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0" % SESSION_COOKIE
-        self._send_json(200, {"ok": True}, [("Set-Cookie", cookie)])
+        self._send_json(200, {"ok": True},
+                        [("Set-Cookie", self._session_cookie("", 0))])
 
     def _api_status(self):
         if not self._require_auth():
@@ -626,12 +919,27 @@ class PanelHandler(BaseHTTPRequestHandler):
             "sponsor_enabled": bool(eff["sponsor_enabled"]),
             "ad_tag_set": bool(eff["ad_tag"]),
             "tls_domain": eff["tls_domain"],
+            "tls_domains": list(eff["tls_domains"]),
             "web_enabled": bool(eff["web_enabled"]),
             "web_fqdn": eff["web_fqdn"],
             "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
+            "support_handle": eff["support_handle"],
+            "promotion_done": bool(eff["promotion_done"]),
+            "sponsor_tested": bool(eff["sponsor_tested"]),
             "public_host": host,
             "public_port": port,
             "restart_required": eff["restart_required"],
+            # Compact security-posture checklist (S8), computed from
+            # the effective configuration — rendered on the Settings
+            # screen so the audit lives in the panel, not in a doc.
+            "posture": {
+                "panel_password_set": bool(PANEL_PASSWORD),
+                "api_loopback": True,  # entrypoint binds [server.api] to 127.0.0.1
+                "api_token_set": bool(TELEMT_API_TOKEN),
+                "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
+                "sponsor_ready": bool(eff["sponsor_enabled"] and eff["ad_tag"]),
+                "settings_pending": bool(eff["restart_required"]),
+            },
             # "api" = numbers below come from Telemt's Control API;
             # "probe" = API unreachable, only the TCP probe ran and the
             # stat fields are null. The UI labels the two honestly.
@@ -679,6 +987,87 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, build_links(effective_settings()))
 
+    # -- deep health + doctor + history ---------------------------------------
+    def _health_deep(self):
+        """Unauthenticated like /health, but booleans only (S3): the
+        watchdog learns whether the engine's Control API is alive,
+        whether WEB is configured and whether settings are pending —
+        never any value worth stealing."""
+        eff = effective_settings()
+        api_ok = telemt_api_health()
+        self._send_json(200 if api_ok else 503, {
+            "engine_api": api_ok,
+            "web_configured": bool(eff["web_enabled"] and eff["web_fqdn"]),
+            "settings_pending": bool(eff["restart_required"]),
+        })
+
+    def _api_history(self):
+        if not self._require_auth():
+            return
+        self._send_json(200, {"points": history_read()})
+
+    def _api_doctor(self):
+        """On-demand health checklist (steal #1, after `mtg doctor`):
+        turns «کار نمی‌کنه» into a diagnosis. Read-only; every check
+        degrades to ok=false/None instead of raising."""
+        if not self._require_auth():
+            return
+        eff = effective_settings()
+        links = build_links(eff)
+        checks = []
+
+        api_ok = telemt_api_health()
+        checks.append({
+            "id": "engine_api", "label": "API داخلی موتور (Telemt)",
+            "ok": api_ok,
+            "detail": "موتور زنده است و به /v1/health پاسخ می‌دهد."
+                      if api_ok else
+                      "API موتور پاسخ نمی‌دهد؛ موتور خاموش یا گیر کرده است.",
+        })
+        tcp_ok = engine_up()
+        checks.append({
+            "id": "native_tcp", "label": "پورت نیتیو موتور (TCP)",
+            "ok": tcp_ok,
+            "detail": "پورت داخلی MTProxy اتصال می‌پذیرد." if tcp_ok else
+                      "روی پورت داخلی موتور چیزی گوش نمی‌دهد.",
+        })
+        if eff["web_enabled"] and eff["web_fqdn"]:
+            dns_ok = _dns_resolves(eff["web_fqdn"])
+            decoy_ok = _http_ok("127.0.0.1", DECOY_PORT, "/")
+            checks.append({
+                "id": "web", "label": "لاین WEB (DNS + صفحه فریب)",
+                "ok": bool(dns_ok and decoy_ok),
+                "detail": "DNS دامنه WEB: %s · صفحه فریب داخلی: %s"
+                          % ("درست" if dns_ok else "حل نمی‌شود",
+                             "درست" if decoy_ok else "پاسخ نمی‌دهد"),
+            })
+        else:
+            checks.append({
+                "id": "web", "label": "لاین WEB",
+                "ok": None,
+                "detail": "لاین WEB خاموش است؛ این بررسی رد شد.",
+            })
+        sni_ok = bool(links.get("ee")) and bool(links.get("configured")) \
+            and eff["tls_domain"] not in eff["tls_domains"]
+        checks.append({
+            "id": "sni_links", "label": "SNI و ساخت لینک‌ها",
+            "ok": sni_ok,
+            "detail": "لینک ee با SNI فعلی (%s) ساخته می‌شود."
+                      % eff["tls_domain"] if sni_ok else
+                      "لینک ee ساخته نمی‌شود (سکرت یا آدرس عمومی ناقص است) "
+                      "یا دامنه اصلی داخل فهرست اضافه‌ها تکرار شده است.",
+        })
+        checks.append({
+            "id": "settings_pending", "label": "تنظیمات در انتظار اعمال",
+            "ok": not eff["restart_required"],
+            "detail": "تنظیمات ذخیره‌شده‌ای در انتظار ری‌استارت نیست."
+                      if not eff["restart_required"] else
+                      "تنظیماتی ذخیره شده که هنوز اعمال نشده‌اند؛ "
+                      "سرویس را ری‌استارت کنید.",
+        })
+        overall = all(c["ok"] for c in checks if c["ok"] is not None)
+        self._send_json(200, {"ok": overall, "checks": checks})
+
     def _api_settings_get(self):
         if not self._require_auth():
             return
@@ -687,9 +1076,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             "sponsor_enabled": bool(eff["sponsor_enabled"]),
             "ad_tag": eff["ad_tag"],
             "tls_domain": eff["tls_domain"],
+            "tls_domains": list(eff["tls_domains"]),
             "web_enabled": bool(eff["web_enabled"]),
             "web_fqdn": eff["web_fqdn"],
             "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
+            "support_handle": eff["support_handle"],
+            "promotion_done": bool(eff["promotion_done"]),
+            "sponsor_tested": bool(eff["sponsor_tested"]),
             "restart_required": eff["restart_required"],
         })
 
@@ -720,9 +1113,13 @@ class PanelHandler(BaseHTTPRequestHandler):
                 "sponsor_enabled": bool(eff["sponsor_enabled"]),
                 "ad_tag": eff["ad_tag"],
                 "tls_domain": eff["tls_domain"],
+                "tls_domains": list(eff["tls_domains"]),
                 "web_enabled": bool(eff["web_enabled"]),
                 "web_fqdn": eff["web_fqdn"],
                 "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
+                "support_handle": eff["support_handle"],
+                "promotion_done": bool(eff["promotion_done"]),
+                "sponsor_tested": bool(eff["sponsor_tested"]),
             },
         }
         body = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -785,6 +1182,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path in ("/health", "/health/"):
             self._send(200, b"ok")
             return
+        if path in ("/health/deep", "/health/deep/"):
+            self._health_deep()
+            return
         if path in ("/panel", "/panel/"):
             self._serve_panel()
             return
@@ -814,6 +1214,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if path == "/panel/api/version" and self.command == "GET":
             self._api_version()
+            return
+        if path == "/panel/api/doctor" and self.command == "GET":
+            self._api_doctor()
+            return
+        if path == "/panel/api/history" and self.command == "GET":
+            self._api_history()
             return
         if path.startswith("/panel/api/") or path.startswith("/panel"):
             self._send_json(404, {"error": "not found"})
@@ -880,10 +1286,14 @@ def main():
     decoy = ThreadingHTTPServer(("127.0.0.1", DECOY_PORT), DecoyHandler)
     panel = ThreadingHTTPServer(("0.0.0.0", PANEL_PORT), PanelHandler)
     threading.Thread(target=decoy.serve_forever, daemon=True).start()
+    threading.Thread(target=_history_loop, daemon=True).start()
+    if CANARY_ENABLED:
+        threading.Thread(target=_canary_loop, daemon=True).start()
     eff = effective_settings()
     sys.stderr.write(
-        "[panel] listening on :%d (decoy origin on 127.0.0.1:%d, web=%s, admin=%s)\n"
-        % (PANEL_PORT, DECOY_PORT, eff["web_enabled"], bool(PANEL_PASSWORD))
+        "[panel] listening on :%d (decoy origin on 127.0.0.1:%d, web=%s, admin=%s, canary=%s)\n"
+        % (PANEL_PORT, DECOY_PORT, eff["web_enabled"], bool(PANEL_PASSWORD),
+           CANARY_ENABLED)
     )
     panel.serve_forever()
 

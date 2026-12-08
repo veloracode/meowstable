@@ -21,7 +21,15 @@ State fields:
     panel_url       Optional Railway HTTPS domain of the service; the
                     watchdog probes <panel_url>/health (alert-only,
                     never published on the landing page).
+    support_handle  Optional Telegram handle/URL for user support
+                    ("@name" or "https://t.me/name"); rendered on the
+                    page so users know who to ask.
     status          {"native": "up"|"down"|"unknown", "web": ...}
+    lane_checked    Optional per-lane ISO-8601 timestamps written by
+                    the watchdog ({"native": ..., "web": ...}).
+    long_down       Optional list of lanes down for a long stretch
+                    (watchdog escalation); the page tells users the
+                    operator may have to redeploy by hand.
     last_checked    ISO-8601 timestamp string (or "" if never checked).
 """
 import json
@@ -102,15 +110,39 @@ def build_links(state):
     return links
 
 
+WEB_HONESTY_LABEL = "اسپانسر روی لینک WEB تضمینی نیست"
+
+
+def _sponsor_url(channel):
+    name = str(channel or "").lstrip("@")
+    return f"https://t.me/{name}" if name else ""
+
+
+def _support_url(handle):
+    handle = str(handle or "").strip()
+    if not handle:
+        return ""
+    if handle.startswith("http://") or handle.startswith("https://"):
+        return handle
+    return "https://t.me/" + handle.lstrip("@")
+
+
 def render(state):
     links = build_links(state)
     status = state.get("status") or {}
+    lane_checked = state.get("lane_checked") or {}
     title = state.get("title") or "Proxy"
     lines = [f"# {title}", ""]
 
+    # 1) Status first — a returning user with a dead link wants this
+    #    before anything else.
     def status_line(key, label):
         value = status.get(key, "unknown")
-        return f"- {STATUS_EMOJI.get(value, '⚪')} **{label}** — {value}"
+        line = f"- {STATUS_EMOJI.get(value, '⚪')} **{label}** — {value}"
+        checked = lane_checked.get(key) or ""
+        if checked:
+            line += f" · last checked: {checked}"
+        return line
 
     lines.append("## Status")
     lines.append(status_line("native", "Native proxy (all Telegram apps)"))
@@ -119,18 +151,23 @@ def render(state):
     last_checked = state.get("last_checked", "")
     if last_checked:
         lines.append(f"- Last checked: {last_checked}")
+    long_down = state.get("long_down") or []
+    if long_down:
+        lines.append("")
+        lines.append(
+            "⚠️ The proxy has been down for a long stretch. We know and "
+            "are on it — if it stays like this, the operator has to "
+            "redeploy the service by hand, so please be patient."
+        )
     lines.append("")
 
+    # 2) The recommended link, then one card per lane.
     lines.append("## Connect")
     lines.append("")
     if "ee" in links:
-        lines.append("**Recommended (FakeTLS):**")
+        lines.append("**✅ Recommended — FakeTLS (works in all Telegram apps):**")
         lines.append("")
         lines.append(f"`{links['ee']}`")
-        lines.append("")
-        lines.append("Fallback (secure mode):")
-        lines.append("")
-        lines.append(f"`{links['dd']}`")
         lines.append("")
         lines.append(
             "Note: the ee (FakeTLS) link needs an up-to-date Telegram "
@@ -138,18 +175,44 @@ def render(state):
             "connect, update Telegram to the latest version first."
         )
         lines.append("")
+        lines.append("**Fallback — secure mode (dd):**")
+        lines.append("")
+        lines.append(f"`{links['dd']}`")
+        lines.append("")
     if "web" in links:
-        lines.append("**Telegram Desktop (WEB type):**")
+        lines.append("**Telegram Desktop — WEB type:**")
         lines.append("")
         lines.append(f"`{links['web']}`")
         lines.append("")
+        lines.append(f"⚠️ {WEB_HONESTY_LABEL} — برای اسپانسر، لینک اصلی را بده.")
+        lines.append("")
 
+    # 3) Troubleshooting, collapsed so the page stays short.
+    lines.append("<details>")
+    lines.append("<summary>وصل نشد؟</summary>")
+    lines.append("")
+    lines.append("۱. **تلگرام را به‌روز کنید** — لینک ee با تلگرام قدیمی کار نمی‌کند (دسکتاپ ۶.۷.۲+، اندروید ۱۲.۶.۴+).")
+    lines.append("۲. **لینک تازه را از همین صفحه بردارید** — لینک‌های قدیمی ذخیره‌شده ممکن است مرده باشند؛ این صفحه همیشه تازه‌ترین لینک را دارد.")
+    lines.append("۳. **لاین دیگر را امتحان کنید** — اگر ee وصل نشد dd را بزنید، و روی دسکتاپ لینک WEB را هم تست کنید.")
+    lines.append("۴. **وضعیت بالای صفحه را ببینید** — اگر همه لاین‌ها قرمزند، مشکل از سرویس است، نه از گوشی شما؛ کمی صبر کنید و دوباره همین صفحه را باز کنید.")
+    lines.append("۵. **تماس صوتی/تصویری** با هیچ پروکسی MTProtoای کار نمی‌کند؛ برای تماس، پروکسی را موقتاً خاموش کنید.")
+    lines.append("")
+    lines.append("</details>")
+    lines.append("")
+
+    # 4) Sponsor channel + support handle.
     sponsor = state.get("sponsor_channel", "")
     if sponsor:
         lines.append(
             f"Supported by {sponsor} — you may see the channel pinned "
             "while connected. That is the sponsor slot, not a hack."
         )
+        lines.append("")
+        lines.append(f"[📣 {sponsor}]({_sponsor_url(sponsor)})")
+        lines.append("")
+    support = str(state.get("support_handle", "") or "").strip()
+    if support:
+        lines.append(f"پشتیبانی: [{support}]({_support_url(support)})")
         lines.append("")
 
     lines.append("---")

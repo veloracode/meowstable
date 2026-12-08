@@ -25,6 +25,16 @@ minutes for a rebuild (see the runbook at the end).
       `od -A n -t x1 -N 16 /dev/urandom | tr -d ' \n'`
       Write it down; it goes into Railway variables *and* the landing
       state file. If the two ever disagree, links break.
+      (If you skip this, the entrypoint generates one on first boot and
+      **persists it to the volume** (`$DATA_DIR/secret`, 0600), reusing
+      it on later boots — read it from the first boot's log. It only
+      changes if the volume is wiped.)
+- [ ] Pick a **long, random `PANEL_PASSWORD`** (20+ chars, password
+      manager). The panel is full control over the proxy; a short or
+      reused password is the weakest link in the whole kit.
+- [ ] **Enable two-factor authentication (2FA) on every account in
+      this chain** — Railway, GitHub and Cloudflare. A taken-over
+      account bypasses every other protection in this document.
 
 ## 1. Lane A — Railway deploy
 
@@ -32,10 +42,16 @@ minutes for a rebuild (see the runbook at the end).
       → Docker image built from this repo's `Dockerfile`.
 - [ ] Service → Variables, set:
   - `USER_SECRET` = your 32-hex core secret from step 0
+  - `PANEL_PASSWORD` = the long random password from step 0
   - `TLS_DOMAIN` = `www.microsoft.com` (default; see step 7 for how to
     choose and rotate)
   - `SPONSOR_ENABLED` = `false` for now (turn on in step 6)
   - `WEB_ENABLED` = `false` for now (turn on in step 3 if doing Lane B)
+  - optional: `TELEMT_API_TOKEN` = a random Bearer token for Telemt's
+    loopback Control API (the panel sends it automatically), and
+    `REQUIRE_SHA` = `1` once you have pinned `TELEMT_SHA256` in
+    `entrypoint.sh` — with `REQUIRE_SHA=1` the service refuses to boot
+    on an unpinned checksum instead of only warning.
 - [ ] Service → Settings → Networking:
   - **TCP Proxy**: add, target port **3128**. Note the assigned domain
     and port (e.g. `example.proxy.rlwy.net` : `44321`) — these are what
@@ -75,7 +91,8 @@ again.
       `landing/landing_state.json` and fill in your real values:
       `core_secret`, `native_host` (= `PUBLIC_HOST`), `native_port`
       (= `PUBLIC_PORT`), `tls_domain`, `sponsor_channel`,
-      `web_fqdn` (or `""` without Lane B).
+      `web_fqdn` (or `""` without Lane B), and `support_handle` (the
+      Telegram handle users should ask for help — shown on the page).
       **This file contains the core secret — it is git-ignored; never
       commit it.**
 - [ ] Render once locally and paste the result into the gist manually:
@@ -178,13 +195,19 @@ test-and-rotate:
 **Rotation runbook** (when ee links die on an ISP):
 
 1. Pick the next candidate domain by the criteria above.
-2. Set `TLS_DOMAIN` on Railway, redeploy.
-3. Update `tls_domain` in `landing/landing_state.json` **and** in the
+2. **First, preserve the old domain:** add the current `TLS_DOMAIN` to
+   `TLS_DOMAINS` (Railway variable, or the panel's «دامنه‌های SNI
+   اضافه» field). Telemt then serves ee links for both domains at
+   once (`[censorship] tls_domains`), so existing ee links keep
+   working after the primary changes — this is the soft landing;
+   `unknown_sni_action = "mask"` is only the second net.
+3. Set `TLS_DOMAIN` on Railway, redeploy.
+4. Update `tls_domain` in `landing/landing_state.json` **and** in the
    `LANDING_STATE_JSON` secret.
-4. Run the watchdog once manually — the gist now carries fresh ee
-   links. (Old ee links are dead by design; `dd` links and the WEB
-   link are unaffected.)
-5. Re-test in-country on the affected ISP before announcing.
+5. Run the watchdog once manually — the gist now carries fresh ee
+   links. (Without step 2, old ee links are dead by design; `dd`
+   links and the WEB link are unaffected either way.)
+6. Re-test in-country on the affected ISP before announcing.
 
 ## 8. Rebuild-from-scratch runbook (host killed the service)
 
@@ -218,7 +241,7 @@ The design assumption: this *will* happen. The gist URL never changes.
 | --- | --- |
 | Sponsor never shows | Tested as a subscriber; Set promotion skipped; ee secret sent to the bot; < 1 h elapsed; tested only via WEB link |
 | ee links dead, dd works | SNI blocked on that ISP → rotate (step 7) |
-| All links dead after restart | `USER_SECRET` not set → a new secret was minted (see the log banner) |
+| All links dead after restart | The volume was wiped or `USER_SECRET` changed → the persisted/generated secret no longer matches the distributed links; restore the original secret (step 0) |
 | Telemt exits at startup | Bad env value — the entrypoint prints `ERROR:` with the reason |
 | WEB link fails, native fine | Worker `ORIGIN_HOST` wrong, or Custom Domain ≠ `WEB_FQDN`, or service not restarted after enabling WEB |
 | Gist not updating | Watchdog secrets missing/expired; check the Actions run log |

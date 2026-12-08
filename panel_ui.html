@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowStable · پنل مدیریت پروکسی</title>
+<meta name="theme-color" content="#020409">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MeowStable">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23020409'/%3E%3Cpath d='M12 4l6 3.4V12c0 3.8-2.6 6.4-6 7.8C8.6 18.4 6 15.8 6 12V7.4L12 4z' fill='none' stroke='%232dd4bf' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M9.2 12l2 2 3.8-3.8' fill='none' stroke='%232dd4bf' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23020409'/%3E%3Cpath d='M12 4l6 3.4V12c0 3.8-2.6 6.4-6 7.8C8.6 18.4 6 15.8 6 12V7.4L12 4z' fill='none' stroke='%232dd4bf' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M9.2 12l2 2 3.8-3.8' fill='none' stroke='%232dd4bf' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="manifest" href='data:application/manifest+json,{"name":"MeowStable","short_name":"MeowStable","description":"MeowStable proxy admin panel","lang":"fa","dir":"rtl","start_url":"/panel","scope":"/panel","display":"standalone","background_color":"%23020409","theme_color":"%23020409","icons":[{"src":"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Crect width=%2724%27 height=%2724%27 rx=%276%27 fill=%27%23020409%27/%3E%3Cpath d=%27M12 4l6 3.4V12c0 3.8-2.6 6.4-6 7.8C8.6 18.4 6 15.8 6 12V7.4L12 4z%27 fill=%27none%27 stroke=%27%232dd4bf%27 stroke-width=%271.8%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E","sizes":"any","type":"image/svg+xml","purpose":"any"}]}'>
 <style>
 @font-face {
   font-family: 'Vazirmatn';
@@ -112,6 +120,28 @@
     font-weight:600;opacity:0;pointer-events:none;transition:.25s;z-index:50}
   #toast.show{opacity:1;transform:translateX(50%) translateY(0)}
   [hidden]{display:none !important}
+  .checkrow{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+  .checkrow:last-child{border-bottom:none}
+  .checkrow .ic{font-weight:800;flex-shrink:0;width:22px;text-align:center}
+  .checkrow .ic.ok{color:var(--ok)} .checkrow .ic.bad{color:var(--er)} .checkrow .ic.skip{color:var(--ink3)}
+  .checkrow .tx{flex:1;font-size:13px}
+  .checkrow .tx .d{font-size:12px;color:var(--ink2)}
+  .checkrow.done .tx{color:var(--ink2)}
+  .badge{font-size:10px;font-weight:800;border-radius:6px;padding:2px 7px;background:var(--accent-mid);color:var(--accent2);flex-shrink:0}
+  .honesty{font-size:12px;color:#fde68a;background:var(--wn-bg);border:1px solid rgba(251,191,36,.3);
+    border-radius:10px;padding:7px 11px;margin:-4px 0 12px}
+  #qr-sheet{display:none}
+  @media print{
+    body{background:#fff !important;color:#000;padding:0}
+    .aurora,#view-login,#view-app,#toast,dialog{display:none !important}
+    #qr-sheet{display:block !important}
+    .sheet-card{border:1.5px solid #000;border-radius:10px;padding:14px 16px;margin:0 0 14px;page-break-inside:avoid}
+    .sheet-card h3{font-size:15px;margin-bottom:6px}
+    .sheet-card canvas{background:#fff}
+    .sheet-card .lk{font-size:9.5px;word-break:break-all;direction:ltr;text-align:left;margin-top:6px}
+    .sheet-card ol{margin:8px 18px 0 0;font-size:12.5px}
+    .sheet-foot{font-size:12px;text-align:center;margin-top:4px}
+  }
 </style>
 </head>
 <body>
@@ -162,6 +192,19 @@
 
   <!-- ========== DASHBOARD ========== -->
   <section id="screen-dashboard">
+    <div class="card" id="firstrun-card" hidden style="margin-top:14px">
+      <div class="rowline" style="margin:0">
+        <div><div class="t">چک‌لیست راه‌اندازی و اسپانسر</div><div class="d">این قدم‌ها را کامل کنید تا اسپانسر واقعاً نمایش داده شود؛ هر قدم به بخش مربوطش وصل است.</div></div>
+        <button class="btn ghost" id="firstrun-dismiss" type="button">دیگر نشان نده</button>
+      </div>
+      <div id="firstrun-steps" style="margin-top:8px"></div>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px;cursor:pointer">
+        <input type="checkbox" id="fr-promotion"> پروکسی را در <span class="mono" dir="ltr">@MTProxybot</span> ثبت کردم و Set promotion را زدم
+      </label>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:6px;cursor:pointer">
+        <input type="checkbox" id="fr-tested"> با یک حساب غیرعضوِ کانال تست کردم و اسپانسر دیده شد
+      </label>
+    </div>
     <div class="grid" style="margin-top:14px">
       <div class="card"><div class="k">موتور</div><div class="v" id="st-engine">—</div><div class="s" id="st-engine-sub">—</div></div>
       <div class="card"><div class="k">آپتایم سرویس</div><div class="v" id="st-uptime">—</div><div class="s">از آخرین شروع</div></div>
@@ -185,6 +228,18 @@
     </div>
     <div class="card" style="margin-top:14px">
       <div class="rowline" style="margin:0">
+        <div><div class="t">بررسی سلامت (دکتر)</div><div class="d">موتور، پورت نیتیو، لاین WEB، SNI و تنظیمات معلق را همین حالا یکی‌یکی چک می‌کند.</div></div>
+        <button class="btn" id="doctor-btn" type="button">بررسی سلامت</button>
+      </div>
+      <div id="doctor-results"></div>
+    </div>
+    <div class="card" id="history-card" style="margin-top:14px" hidden>
+      <div class="sec-title" style="margin-top:0">ترافیک در گذر زمان</div>
+      <svg id="history-chart" width="100%" height="90" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <p class="hint" id="history-hint">نمودار ترافیک کل موتور از وقتی پنل روشن است (هر چند دقیقه یک نقطه).</p>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="rowline" style="margin:0">
         <div><div class="t">نسخه Telemt</div><div class="d">نسخه نصب‌شده: <span class="mono" id="ver-current">—</span> · <span id="ver-result">برای دیدن نسخه تازه، دکمه بررسی را بزنید.</span></div></div>
         <button class="btn" id="ver-check" type="button">بررسی نسخه جدید</button>
       </div>
@@ -199,6 +254,9 @@
   <section id="screen-links" hidden>
     <div class="sec-title">لینک‌های اتصال</div>
     <div id="links-list"></div>
+    <div style="margin:4px 0 10px">
+      <button class="btn" id="qr-sheet-btn" type="button">برگه اتصال (چاپ برای کاربرها)</button>
+    </div>
     <div class="banner er" id="links-unconfigured">لینک‌ها هنوز کامل نیستند: سکرت کاربر یا آدرس/پورت عمومی روی سرویس تنظیم نشده است. مراحل ۰ و ۱ در docs/SETUP.md را ببینید.</div>
     <p class="hint">لینک ee (فیک‌TLS) لینک اصلی است. اگر روی یک اینترنت خاص کار نکرد، اول لینک dd و بعد WEB را امتحان کنید. تنها آدرسی که به کاربرها می‌دهید صفحه لندینگ (گیست) است، نه این لینک‌های خام.</p>
   </section>
@@ -217,6 +275,14 @@
       <label class="f" for="set-sni">دامنه SNI فیک‌TLS (tls_domain)</label>
       <input type="text" id="set-sni" class="ltr mono" placeholder="www.microsoft.com" autocomplete="off">
       <div class="warnbox">هشدار: عوض کردن SNI، دامنه را داخل سکرت لینک‌های <b>ee</b> عوض می‌کند و همه لینک‌های ee قبلی از کار می‌افتند (لینک‌های dd و WEB سالم می‌مانند). بعد از چرخش، لندینگ را به‌روز کنید تا لینک تازه به دست کاربرها برسد. معیار انتخاب دامنه در docs/SETUP.md بخش ۷ آمده است.</div>
+
+      <label class="f" for="set-sni-extras">دامنه‌های SNI اضافه (tls_domains) — با کاما جدا کنید</label>
+      <input type="text" id="set-sni-extras" class="ltr mono" placeholder="old.example.com, backup.example.org" autocomplete="off">
+      <div class="hint">موتور برای هر دامنه این فهرست هم لینک ee جدا می‌سازد و همه هم‌زمان کار می‌کنند. <b>ترفند چرخش SNI:</b> قبل از عوض‌کردن دامنه اصلی، دامنه قدیمی را همین‌جا اضافه کنید؛ آن‌وقت لینک‌های ee قبلی بعد از چرخش هم وصل می‌شوند و کسی بیرون نمی‌ماند. هر دامنه باید یک سایت واقعی و در دسترس باشد. حداکثر ۸ دامنه.</div>
+
+      <label class="f" for="set-support">آیدی پشتیبانی (support_handle)</label>
+      <input type="text" id="set-support" class="ltr mono" placeholder="@YourSupport" autocomplete="off">
+      <div class="hint">آیدی یا لینک تلگرامی که کاربرها برای کمک سراغش بروند؛ روی برگه اتصال و صفحه لندینگ چاپ می‌شود. خالی یعنی نشان داده نمی‌شود.</div>
 
       <div class="rowline">
         <div><div class="t">کمک به لینک‌های قدیمی (ماسک SNI ناشناخته)</div><div class="d">بعد از چرخش SNI، کاربری که هنوز لینک ee قدیمی را دارد به‌جای ردشدن ماسک می‌شود و شانس وصل‌شدنش بیشتر می‌شود (<span class="mono" dir="ltr">unknown_sni_action = "mask"</span>). پیش‌فرض خاموش است؛ مسیر اصلی نجات همچنان لینک تازه از صفحه لندینگ است.</div></div>
@@ -250,6 +316,12 @@
       </div>
       <div class="err" id="import-error"></div>
       <div class="banner ok" id="import-saved" style="display:none">تنظیمات از فایل وارد و ذخیره شد.</div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="sec-title" style="margin-top:0">چک‌لیست وضعیت امنیتی</div>
+      <div id="posture-list"></div>
+      <p class="hint">این فهرست از وضعیت فعلی سرویس ساخته می‌شود. برای رمز پنل، یک رمز بلند و تصادفی بگذارید و روی حساب‌های Railway و GitHub و Cloudflare حتماً ورود دومرحله‌ای (2FA) را روشن کنید — مراحلش در docs/SETUP.md آمده است.</p>
     </div>
   </section>
 
@@ -376,6 +448,9 @@
 
 <div id="toast"></div>
 
+<!-- Printable connection sheet (steal #6): filled by JS, print-only. -->
+<div id="qr-sheet"></div>
+
 <script>
 /* QR Code Generator for JavaScript — Copyright (c) 2009 Kazuhiko Arase,
  * licensed under the MIT license (http://www.d-project.com/) */
@@ -476,6 +551,9 @@ async function refreshAll(){
     $("st-web").textContent = st.web_enabled ? "روشن" : "خاموش";
     $("st-web-sub").textContent = st.web_fqdn || "—";
     $("restart-banner").className = "banner" + (st.restart_required ? " wn" : "");
+    renderChecklist(st);
+    renderPosture(st);
+    loadHistory();
     await loadLinks();
     await loadSettings();
   } catch(e) { /* 401 handled inside api() */ }
@@ -568,37 +646,249 @@ $("ver-check").addEventListener("click", async ()=>{
   } catch(e) { out.textContent = "خطا در بررسی نسخه."; }
 });
 
+let lastLinks = null;
+
+function linkCard(tagClass, tagText, label, link, badgeText){
+  const row = document.createElement("div");
+  row.className = "link-card";
+  const t = document.createElement("span"); t.className = "tag " + tagClass; t.textContent = tagText;
+  const txt = document.createElement("span"); txt.className = "link-text mono"; txt.textContent = link; txt.title = link;
+  row.append(t, txt);
+  if (badgeText){
+    const b = document.createElement("span"); b.className = "badge"; b.textContent = badgeText;
+    row.append(b);
+  }
+  const copy = document.createElement("button"); copy.className = "btn"; copy.textContent = "کپی";
+  copy.addEventListener("click", ()=>copyText(link));
+  const qr = document.createElement("button"); qr.className = "btn"; qr.textContent = "QR";
+  qr.addEventListener("click", ()=>showQR(link, label));
+  row.append(copy, qr);
+  return row;
+}
+
 async function loadLinks(){
   const links = await api("/panel/api/links");
+  lastLinks = links;
   const list = $("links-list");
   list.innerHTML = "";
-  const defs = [
-    ["ee","EE","فیک‌TLS (اصلی)"],
-    ["dd","DD","امن (بدون فیک‌TLS)"],
-    ["web","WEB","وب‌پروکسی"]
-  ];
-  for (const [key, tag, label] of defs){
-    const link = links[key];
-    if (!link) continue;
-    const row = document.createElement("div");
-    row.className = "link-card";
-    const t = document.createElement("span"); t.className = "tag " + key; t.textContent = tag;
-    const txt = document.createElement("span"); txt.className = "link-text mono"; txt.textContent = link; txt.title = link;
-    const copy = document.createElement("button"); copy.className = "btn"; copy.textContent = "کپی";
-    copy.addEventListener("click", ()=>copyText(link));
-    const qr = document.createElement("button"); qr.className = "btn"; qr.textContent = "QR";
-    qr.addEventListener("click", ()=>showQR(link, label));
-    row.append(t, txt, copy, qr);
-    list.appendChild(row);
+  /* one ee card per served SNI domain, primary marked (S1) */
+  const eeLinks = (links.ee_links && links.ee_links.length)
+    ? links.ee_links
+    : (links.ee ? [{domain: "", primary: true, link: links.ee}] : []);
+  for (const item of eeLinks){
+    if (!item.link) continue;
+    list.appendChild(linkCard("ee", "EE",
+      "فیک‌TLS" + (item.domain ? " · " + item.domain : ""),
+      item.link, item.primary ? "اصلی" : ""));
+  }
+  if (links.dd) list.appendChild(linkCard("dd", "DD", "امن (بدون فیک‌TLS)", links.dd, ""));
+  if (links.web){
+    list.appendChild(linkCard("web", "WEB", "وب‌پروکسی", links.web, ""));
+    const note = document.createElement("div");
+    note.className = "honesty";
+    note.textContent = "اسپانسر روی لینک WEB تضمینی نیست — برای اسپانسر، لینک اصلی را بده.";
+    list.appendChild(note);
+  }
+  /* per-group cards for EXTRA_SECRETS (steal #5) */
+  for (const extra of (links.extras || [])){
+    const head = document.createElement("div");
+    head.className = "sec-title";
+    head.textContent = "گروه: " + extra.name;
+    list.appendChild(head);
+    if (extra.ee) list.appendChild(linkCard("ee", "EE", "فیک‌TLS · " + extra.name, extra.ee, ""));
+    if (extra.dd) list.appendChild(linkCard("dd", "DD", "امن · " + extra.name, extra.dd, ""));
   }
   $("links-unconfigured").style.display = links.configured ? "none" : "block";
 }
 
+/* ---- first-run / sponsor checklist (steal #3) ---- */
+let settingsCache = null;
+
+function renderChecklist(st){
+  const card = $("firstrun-card");
+  const dismissed = localStorage.getItem("ms_firstrun_dismissed") === "1";
+  const steps = [
+    {done: !!st.tls_domain, text: "دامنه SNI انتخاب شده", go: "settings"},
+    {done: !!st.ad_tag_set, text: "تگ تبلیغاتی (ad_tag) وارد شده", go: "settings"},
+    {done: !!st.sponsor_enabled, text: "اسپانسر در پنل روشن است", go: "settings"},
+    {done: !!st.promotion_done, text: "ثبت در @MTProxybot و Set promotion انجام شده", go: "help"},
+    {done: !!st.sponsor_tested, text: "با حساب غیرعضو تست شده و اسپانسر دیده شده", go: "help"}
+  ];
+  const allDone = steps.every(s=>s.done);
+  card.hidden = dismissed || allDone;
+  if (card.hidden) return;
+  $("fr-promotion").checked = !!st.promotion_done;
+  $("fr-tested").checked = !!st.sponsor_tested;
+  const box = $("firstrun-steps");
+  box.innerHTML = "";
+  for (const s of steps){
+    const row = document.createElement("div");
+    row.className = "checkrow" + (s.done ? " done" : "");
+    const ic = document.createElement("span");
+    ic.className = "ic " + (s.done ? "ok" : "skip");
+    ic.textContent = s.done ? "✓" : "○";
+    const tx = document.createElement("span"); tx.className = "tx"; tx.textContent = s.text;
+    const go = document.createElement("button");
+    go.className = "btn ghost"; go.type = "button"; go.textContent = "رفتن";
+    go.addEventListener("click", ()=>gotoScreen(s.go));
+    row.append(ic, tx, go);
+    box.appendChild(row);
+  }
+}
+$("firstrun-dismiss").addEventListener("click", ()=>{
+  localStorage.setItem("ms_firstrun_dismissed", "1");
+  $("firstrun-card").hidden = true;
+});
+async function saveChecklistTicks(){
+  try {
+    const s = settingsCache || await api("/panel/api/settings");
+    const payload = Object.assign({}, s, {
+      promotion_done: $("fr-promotion").checked,
+      sponsor_tested: $("fr-tested").checked
+    });
+    delete payload.restart_required;
+    await api("/panel/api/settings", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify(payload)});
+    toast("چک‌لیست ذخیره شد");
+    refreshAll();
+  } catch(e) { toast("ذخیره چک‌لیست ممکن نشد"); }
+}
+$("fr-promotion").addEventListener("change", saveChecklistTicks);
+$("fr-tested").addEventListener("change", saveChecklistTicks);
+
+/* ---- security posture card (S8) ---- */
+function renderPosture(st){
+  const box = $("posture-list");
+  if (!box || !st.posture) return;
+  const p = st.posture;
+  const rows = [
+    [p.panel_password_set, "رمز پنل تنظیم شده است"],
+    [p.api_loopback, "API موتور فقط روی لوپ‌بک (127.0.0.1) است"],
+    [p.api_token_set, "توکن API موتور (TELEMT_API_TOKEN) تنظیم شده است"],
+    [!p.settings_pending, "تنظیمات معلقی در انتظار ری‌استارت نیست"],
+    [p.sponsor_ready, "اسپانسر کامل است (روشن + تگ ست شده)"],
+    [true, "ماسک SNI ناشناخته: " + (p.unknown_sni_mask ? "روشن" : "خاموش")]
+  ];
+  box.innerHTML = "";
+  for (const [ok, text] of rows){
+    const row = document.createElement("div");
+    row.className = "checkrow";
+    const ic = document.createElement("span");
+    ic.className = "ic " + (ok ? "ok" : "bad");
+    ic.textContent = ok ? "✓" : "✗";
+    const tx = document.createElement("span"); tx.className = "tx"; tx.textContent = text;
+    row.append(ic, tx);
+    box.appendChild(row);
+  }
+}
+
+/* ---- doctor (steal #1) ---- */
+$("doctor-btn").addEventListener("click", async ()=>{
+  const box = $("doctor-results");
+  box.innerHTML = "";
+  const wait = document.createElement("p");
+  wait.className = "hint"; wait.textContent = "در حال بررسی…";
+  box.appendChild(wait);
+  try {
+    const d = await api("/panel/api/doctor");
+    box.innerHTML = "";
+    for (const c of d.checks){
+      const row = document.createElement("div");
+      row.className = "checkrow";
+      const ic = document.createElement("span");
+      ic.className = "ic " + (c.ok === null ? "skip" : (c.ok ? "ok" : "bad"));
+      ic.textContent = c.ok === null ? "—" : (c.ok ? "✓" : "✗");
+      const tx = document.createElement("div"); tx.className = "tx";
+      const t = document.createElement("div"); t.textContent = c.label;
+      const dd = document.createElement("div"); dd.className = "d"; dd.textContent = c.detail || "";
+      tx.append(t, dd);
+      row.append(ic, tx);
+      box.appendChild(row);
+    }
+  } catch(e) {
+    box.innerHTML = "";
+    const p = document.createElement("p");
+    p.className = "hint"; p.textContent = "بررسی سلامت ممکن نشد: " + e.message;
+    box.appendChild(p);
+  }
+});
+
+/* ---- traffic history chart (S5) ---- */
+async function loadHistory(){
+  let data;
+  try { data = await api("/panel/api/history"); } catch(e) { return; }
+  const pts = (data.points || []).filter(p=>typeof p.total_octets === "number");
+  const card = $("history-card"), svg = $("history-chart");
+  if (pts.length < 2){ card.hidden = true; return; }
+  card.hidden = false;
+  const W = 800, H = 90, max = Math.max(...pts.map(p=>p.total_octets), 1);
+  const step = W / (pts.length - 1);
+  const coords = pts.map((p, i)=>[(i*step).toFixed(1), (H - 6 - (p.total_octets/max)*(H-14)).toFixed(1)]);
+  const line = coords.map(c=>c.join(",")).join(" ");
+  const area = "0," + H + " " + line + " " + W + "," + H;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.innerHTML = '<polygon points="' + area + '" fill="rgba(45,212,191,.18)"></polygon>' +
+    '<polyline points="' + line + '" fill="none" stroke="#2dd4bf" stroke-width="2"></polyline>';
+  $("history-hint").textContent = "ترافیک کل موتور در " + faNum(pts.length) + " نقطه اخیر؛ آخرین مقدار: " + fmtBytes(pts[pts.length-1].total_octets);
+}
+
+/* ---- printable QR sheet (steal #6) ---- */
+function drawQRInto(canvas, text){
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount(), quiet = 4, cell = 5;
+  const dim = cell * (count + quiet*2);
+  canvas.width = dim; canvas.height = dim;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0,0,dim,dim);
+  ctx.fillStyle = "#000000";
+  for (let r=0;r<count;r++) for (let c=0;c<count;c++)
+    if (qr.isDark(r,c)) ctx.fillRect((c+quiet)*cell, (r+quiet)*cell, cell, cell);
+}
+$("qr-sheet-btn").addEventListener("click", ()=>{
+  if (!lastLinks){ toast("اول لینک‌ها را بارگذاری کنید"); return; }
+  const sheet = $("qr-sheet");
+  sheet.innerHTML = "";
+  const cards = [];
+  for (const item of (lastLinks.ee_links || []))
+    if (item.link) cards.push(["لینک اصلی (ee" + (item.domain ? " · " + item.domain : "") + ")", item.link]);
+  if (lastLinks.dd) cards.push(["لینک پشتیبان (dd)", lastLinks.dd]);
+  if (lastLinks.web) cards.push(["لینک وب‌پروکسی (دسکتاپ)", lastLinks.web]);
+  for (const extra of (lastLinks.extras || [])){
+    if (extra.ee) cards.push(["گروه " + extra.name + " (ee)", extra.ee]);
+    if (extra.dd) cards.push(["گروه " + extra.name + " (dd)", extra.dd]);
+  }
+  if (!cards.length){ toast("لینکی برای چاپ نیست"); return; }
+  for (const [label, link] of cards){
+    const card = document.createElement("div");
+    card.className = "sheet-card";
+    const h = document.createElement("h3"); h.textContent = label;
+    const canvas = document.createElement("canvas");
+    const steps = document.createElement("ol");
+    steps.innerHTML = "<li>تلگرام را باز کنید و به تنظیمات پروکسی بروید.</li><li>این کد QR را اسکن کنید (یا لینک زیر را در تلگرام باز کنید).</li><li>پروکسی را روشن کنید؛ اتصال برقرار است.</li>";
+    const lk = document.createElement("div"); lk.className = "lk"; lk.textContent = link;
+    card.append(h, canvas, steps, lk);
+    sheet.appendChild(card);
+    try { drawQRInto(canvas, link); } catch(e) { /* link stays printable as text */ }
+  }
+  if (lastLinks.support_handle){
+    const foot = document.createElement("div");
+    foot.className = "sheet-foot";
+    foot.textContent = "پشتیبانی: " + lastLinks.support_handle;
+    sheet.appendChild(foot);
+  }
+  window.print();
+});
+
 async function loadSettings(){
   const s = await api("/panel/api/settings");
+  settingsCache = s;
   $("set-sponsor").checked = !!s.sponsor_enabled;
   $("set-adtag").value = s.ad_tag || "";
   $("set-sni").value = s.tls_domain || "";
+  $("set-sni-extras").value = (s.tls_domains || []).join(", ");
+  $("set-support").value = s.support_handle || "";
   $("set-web").checked = !!s.web_enabled;
   $("set-webfqdn").value = s.web_fqdn || "";
   $("set-snimask").checked = !!s.unknown_sni_mask;
@@ -613,9 +903,13 @@ $("settings-form").addEventListener("submit", async (ev)=>{
     sponsor_enabled: $("set-sponsor").checked,
     ad_tag: $("set-adtag").value.trim(),
     tls_domain: $("set-sni").value.trim(),
+    tls_domains: $("set-sni-extras").value.split(",").map(x=>x.trim()).filter(Boolean),
+    support_handle: $("set-support").value.trim(),
     web_enabled: $("set-web").checked,
     web_fqdn: $("set-webfqdn").value.trim(),
-    unknown_sni_mask: $("set-snimask").checked
+    unknown_sni_mask: $("set-snimask").checked,
+    promotion_done: settingsCache ? !!settingsCache.promotion_done : false,
+    sponsor_tested: settingsCache ? !!settingsCache.sponsor_tested : false
   };
   /* client-side mirror of the server validation, for instant feedback */
   if (payload.ad_tag && !/^[0-9a-fA-F]{32}$/.test(payload.ad_tag)){
@@ -626,6 +920,14 @@ $("settings-form").addEventListener("submit", async (ev)=>{
   }
   if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(payload.tls_domain)){
     $("settings-error").textContent = "دامنه SNI معتبر نیست."; return;
+  }
+  for (const d of payload.tls_domains){
+    if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(d)){
+      $("settings-error").textContent = "دامنه اضافه SNI معتبر نیست: " + d; return;
+    }
+  }
+  if (payload.support_handle && !/^(https?:\/\/)?(t\.me\/)?@?[A-Za-z][A-Za-z0-9_]{4,31}$/.test(payload.support_handle)){
+    $("settings-error").textContent = "آیدی پشتیبانی معتبر نیست (مثل @YourSupport)."; return;
   }
   if (payload.web_enabled && !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(payload.web_fqdn)){
     $("settings-error").textContent = "برای روشن کردن لاین WEB، هاست‌نیم معتبر لازم است."; return;
@@ -641,6 +943,7 @@ $("settings-form").addEventListener("submit", async (ev)=>{
       $("settings-saved").style.display = "block";
       $("restart-banner").className = "banner wn";
     }
+    await loadSettings();
     toast("تنظیمات ذخیره شد");
   } catch(e) {
     $("settings-error").textContent = "خطا در ذخیره: " + e.message;

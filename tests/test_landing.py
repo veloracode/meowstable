@@ -43,6 +43,35 @@ def main():
           "ee link carries the update-your-Telegram note (A6)")
     check(state["sponsor_channel"] in text, "sponsor channel mentioned")
 
+    print("test_landing: onboarding layout (steal #10/#17/#11)")
+    check(text.index("## Status") < text.index("## Connect"),
+          "status section comes before connect")
+    check(text.index("Recommended") < text.index("Fallback"),
+          "recommended ee link before the dd fallback")
+    check(gen.WEB_HONESTY_LABEL in text,
+          "WEB card carries the sponsor honesty label (#17)")
+    check("وصل نشد؟" in text and "<details>" in text,
+          "troubleshooting accordion present")
+    check("https://t.me/BlueKnight_Net" in text,
+          "sponsor channel button links to t.me")
+    check(state["support_handle"] in text,
+          "support handle rendered (#11)")
+
+    lane_state = dict(state)
+    lane_state["lane_checked"] = {"native": "2026-12-08T00:00:00Z"}
+    lane_state["long_down"] = ["native"]
+    lane_text = gen.render(lane_state)
+    check("2026-12-08T00:00:00Z" in lane_text,
+          "per-lane last-checked timestamp rendered")
+    check("down for a long stretch" in lane_text,
+          "long-down escalation line rendered")
+
+    bare = {"core_secret": secret, "native_host": "h.example",
+            "native_port": 1, "tls_domain": "www.microsoft.com"}
+    bare_text = gen.render(bare)
+    check("پشتیبانی" not in bare_text,
+          "support line omitted without support_handle")
+
     minimal = {"core_secret": secret, "native_host": "h.example", "native_port": 1,
                "tls_domain": "www.microsoft.com"}
     text = gen.render(minimal)

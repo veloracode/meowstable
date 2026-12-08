@@ -161,6 +161,140 @@ Implemented from `research_notes/meowstable-round6-20261208/report.md`:
   The current root-path WEB lane works; scanner-noise reduction alone
   does not pay for a link-breaking change yet.
 
+## Round v3 (2026-12-08, staged in meowstable-v3-staging)
+Implemented from `research_notes/meowstable-rounds7-10-summary-20261208.md`
+(S1–S12) and `research_notes/meowstable-rounds11-12-steal-list-20261208.md`
+(#1–#22). Merge notes for the main agent: `MERGE3.md` in this staging dir.
+
+- **S1 tls_domains:** `TLS_DOMAINS` env / panel setting (extras list,
+  validated, deduplicated, primary excluded, panel cap 8) →
+  entrypoint writes `[censorship] tls_domains` primary-first; the
+  panel Links screen renders one ee card per domain, primary badged
+  «اصلی». A4's `unknown_sni_mask` toggle is unchanged. Rotation
+  runbook in SETUP.md §7 now starts with "preserve the old domain in
+  TLS_DOMAINS".
+- **S4 API token — with one deliberate deviation:** `TELEMT_API_TOKEN`
+  env → entrypoint writes `auth_header = "Bearer <token>"` and
+  panel.py sends `Authorization: Bearer …` on every Control API call
+  (token alphabet restricted at validation so it cannot break the
+  TOML string). **`read_only` is NOT set**, although round 10
+  suggested defaulting it on: the panel's A3 hot-apply
+  (`POST /v1/system/reload`) is a write, so read-only would silently
+  break a shipped feature. The API's protection is loopback bind +
+  loopback whitelist + the optional token.
+- **S2 canary self-healing:** panel.py polls `/v1/health` every
+  `PANEL_CANARY_INTERVAL` (30 s); failures count only after
+  `PANEL_CANARY_GRACE` (120 s); `PANEL_CANARY_STRIKES` (5) consecutive
+  failures log the decision and `os._exit(3)`. `PANEL_CANARY=0`
+  disables. entrypoint.sh no longer `exec`s Telemt when a panel was
+  started: it runs Telemt in the background and `wait -n`s on both
+  PIDs — whichever dies first, the other is killed and the entrypoint
+  exits non-zero, so Railway restarts the whole service. Generate-only
+  mode and the panel-before-download ordering are unchanged; with no
+  PANEL_PORT the old `exec` path is kept verbatim. (Also:
+  `MEOWSTABLE_BIN_DIR` env can override the Telemt bin dir, default
+  `/usr/local/bin` — used by the supervision test, handy for
+  non-root installs.)
+- **S3 deep health:** unauthenticated `GET /health/deep` returns
+  booleans only (`engine_api`, `web_configured`, `settings_pending`),
+  200/503. watchdog/check.py prefers it when `panel_url` is set and
+  falls back to shallow `/health` for old panels; recovery from a
+  decided "down" now needs 2 consecutive ups (flap damping, `_up`
+  counters persisted); at ≥6 consecutive failed runs the alert
+  escalates once to "redeploy by hand", the landing state gains
+  `long_down`, and the landing page prints the escalation line. The
+  watchdog also stamps per-lane `lane_checked` timestamps.
+- **S5 traffic history:** a panel thread snapshots
+  `/v1/stats/summary` every `PANEL_HISTORY_INTERVAL` (300 s, API
+  answers only) into `$DATA_DIR/traffic-history.jsonl`, trimmed to
+  `PANEL_HISTORY_MAX_POINTS` (2016 ≈ 7 days); `GET
+  /panel/api/history` (login-gated) serves it; the dashboard draws an
+  inline SVG area chart, no JS libraries.
+- **S8 small auth hardening:** the session cookie gains `Secure` when
+  `X-Forwarded-Proto: https`; `REQUIRE_SHA=1` + empty
+  `TELEMT_SHA256` is now a hard boot failure (checked before anything
+  else runs); SETUP.md §0/§1 gained the long-random-PANEL_PASSWORD
+  rule, the 2FA-on-Railway/GitHub/Cloudflare step and the
+  REQUIRE_SHA note. The Settings screen carries a compact posture
+  checklist card computed from `/panel/api/status` (`posture` block);
+  the full posture page was skipped per scope.
+- **Steal #4 persisted secret:** with `USER_SECRET` unset, the
+  entrypoint generates the secret ONCE into `$DATA_DIR/secret`
+  (0600) and reuses it on later boots; env still wins. The DATA_DIR
+  resolution block moved earlier in entrypoint.sh for this.
+- **Steal #5 EXTRA_SECRETS:** `name:secret` comma list (slug +
+  32-hex validated, `user` reserved, duplicates rejected) →
+  `[access.users]` entries; panel Links renders an ee+dd card pair
+  per group.
+- **Steal #2 PWA:** inline data-URI manifest + theme-color +
+  apple-touch meta/icon in panel_ui.html; no service worker.
+- **Steal #3 first-run checklist:** dismissible dashboard card
+  (localStorage dismissal) with the sponsor steps — SNI → ad_tag →
+  sponsor on → @MTProxybot registration/Set promotion → non-subscriber
+  test — deep-linking to Settings/Help; the last two steps are manual
+  ticks persisted as the new `promotion_done` / `sponsor_tested`
+  panel settings.
+- **Steal #1 doctor:** `GET /panel/api/doctor` (login-gated) checks
+  Control API health, native TCP probe, WEB FQDN DNS + loopback decoy
+  (when WEB on), SNI/link sanity and the settings-pending flag; the
+  dashboard renders the Persian ✓/✗ checklist.
+- **Steal #6 QR sheet:** Links screen button builds a print-only
+  sheet (one card per link — every ee domain, dd, WEB, and each
+  extra group — with a big QR, 3 Persian steps and the support
+  handle) and calls `window.print()`; `@media print` CSS hides the
+  app.
+- **Steal #11 SUPPORT_HANDLE:** panel setting (+ env baseline),
+  validated as a Telegram username/URL and normalized to `@name`;
+  rendered on the QR sheet and the landing page.
+- **Steal #17 WEB honesty label:** «اسپانسر روی لینک WEB تضمینی
+  نیست» on the panel's WEB card and the landing's WEB card.
+- **Steal #10 landing onboarding:** generator output order is now
+  status (with per-lane last-checked + long-down escalation line) →
+  recommended ee → per-lane cards (dd, WEB + honesty label) →
+  «وصل نشد؟» `<details>` troubleshooting accordion (incl.
+  update-Telegram) → sponsor channel button → support handle. The
+  state contract only gained optional fields (`support_handle`,
+  `lane_checked`, `long_down`).
+
+### Considered and deferred (rounds 7–12)
+- **S6 log viewer / diagnostics page — DEFERRED.** Needs the
+  `[logging] destination="file"` switch on /data plus rotation caps
+  and a new panel screen; the doctor (steal #1) covers the common
+  "why is it down" path today. Revisit when a real debugging session
+  hurts for logs.
+- **S7 one-click secret rotation — DEFERRED.** Medium risk (a bug
+  locks everyone out); the persisted secret (#4) removed the
+  accidental-rotation footgun, and deliberate rotation stays the
+  documented env edit + landing re-issue until it is designed with
+  preview-before-apply.
+- **S9 / steal #12 gist auto-backup — DEFERRED.** Needs a second,
+  private gist + a gist-scope token env and a watchdog delivery job;
+  manual A8 export/import already ships. (Round 9 also confirmed
+  Railway volume backups are Pro-only — the docs note stands.)
+- **S10 / A2 per-user management — DEFERRED** (unchanged from round
+  6). EXTRA_SECRETS (#5) covers per-group links/revocation at a
+  fraction of the cost; quota periods and policy defaults are specced
+  in the rounds 7–10 summary for if/when A2 is built.
+- **S11 client_mss profiles — DEFERRED.** Medium–high risk,
+  throughput cost is real, and the supporting field data is
+  Russia-sourced with Iran applicability unverified. Opt-in
+  experiment only, and only with per-ISP phone tests.
+- **S12 automatic SNI rotation — DEFERRED (assisted form only).**
+  Full automation is rejected on principle (an outside-Iran probe
+  cannot distinguish "SNI blocked" from "host down"); the assisted
+  half — tls_domains preservation + one-click promotion — is exactly
+  S1 plus the settings UI that already shipped.
+- **Steal #9 browser-side lane tester — DEFERRED.** Only HTTPS lanes
+  are browser-testable, so the native lane (the one that matters)
+  would still say "test in Telegram"; the landing's status +
+  per-lane timestamps carry the honest part of the signal.
+- **Steal #13 emergency lockdown — DEFERRED.** Pre-A2 it flips the
+  single user off, which is indistinguishable from breaking the
+  service; it becomes meaningful with per-user control (A2).
+- **Steal #22 Lane-B deploy helper — DEFERRED.** Biggest item on the
+  list and Lane B is the secondary lane; the documented Worker
+  deploy in worker/README.md stands until 1–21 have bedded in.
+
 ## Build progress
 - [x] Research Telemt 3.5.17 schema + release assets
 - [x] Core files (Dockerfile, entrypoint.sh, panel.py, telemt.toml.example, railway.toml)
@@ -173,6 +307,27 @@ Implemented from `research_notes/meowstable-round6-20261208/report.md`:
       import hoisted; nothing else survived removal review. The decoy
       HTML exists twice (decoy/index.html and inline in worker.js)
       because a Worker cannot read repo files — intentional.
+
+## Test evidence — round v3 (2026-12-08, local, staging tree)
+- `tests/test_v3.py` → 25 tests OK (run inside run_all.sh):
+  entrypoint tls_domains emission/validation + panel-settings path,
+  auth_header + no read_only, EXTRA_SECRETS emission/validation,
+  persisted secret reused across two generate-only boots (0600,
+  env wins), REQUIRE_SHA gate; panel Bearer header observed by the
+  mock API, /health/deep 200/503 shapes, doctor checklist, links
+  extras + per-domain ee links, settings validation for
+  tls_domains/support_handle, cookie Secure only behind
+  X-Forwarded-Proto: https, history points accumulate from the mock
+  API, canary exits with code 3 against a dead API; watchdog deep
+  health preference + shallow fallback, 2-up recovery damping,
+  6-run escalation; entrypoint supervision (fake Telemt + real
+  panel via /app layout: killing the panel kills Telemt and the
+  entrypoint exits non-zero); UI markers + node --check on both
+  inline scripts.
+- Full suite after v3: `bash tests/run_all.sh` → ALL TESTS PASS
+  (2 consecutive runs), `python3 tests/test_panel_ui.py` → 10/10 OK.
+  Landing tests extended for the onboarding order, WEB honesty
+  label, support handle, per-lane timestamps and the long-down line.
 
 ## Test evidence (2026-12-08, local)
 - `tests/run_all.sh` → ALL TESTS PASS (run 3×, stable):

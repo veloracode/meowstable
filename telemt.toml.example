@@ -52,6 +52,12 @@ listen_addr_ipv4 = "0.0.0.0"
 enabled = true
 listen = "127.0.0.1:9277"
 whitelist = ["127.0.0.1/32", "::1/128"]
+# Optional Bearer gate: when the TELEMT_API_TOKEN env is set,
+# entrypoint.sh writes auth_header and panel.py sends
+# "Authorization: Bearer <token>" on every call. read_only is
+# deliberately NOT set: the panel hot-applies settings via
+# POST /v1/system/reload, which is a write.
+# auth_header = "Bearer <TELEMT_API_TOKEN>"
 
 [censorship]
 # FakeTLS fronting (SNI) domain. It is baked into every "ee" link:
@@ -60,6 +66,11 @@ whitelist = ["127.0.0.1/32", "::1/128"]
 # docs/SETUP.md). The kit default is www.microsoft.com, deliberately not
 # www.cloudflare.com (throttled on all major Iranian ISPs, Nov 2026).
 tls_domain = "www.microsoft.com"
+# Additional SNI domains served at the same time (primary first).
+# entrypoint.sh writes this from the TLS_DOMAINS env / the panel's
+# «دامنه‌های SNI اضافه» field. Rotation softener: BEFORE changing
+# tls_domain, add the OLD domain here — old ee links keep working.
+# tls_domains = ["www.microsoft.com", "old.example.com"]
 # Optional softener for SNI rotation (default "drop"): with "mask", a
 # client still holding an OLD ee link after tls_domain changed is masked
 # to the real site instead of dropped. entrypoint.sh writes this line
@@ -71,6 +82,8 @@ tls_domain = "www.microsoft.com"
 [access.users]
 # User name -> MTProxy secret (exactly 32 hex chars). One user is enough
 # for a personal proxy; add more lines for per-person secrets/quotas.
+# entrypoint.sh adds the EXTRA_SECRETS env pairs (name:secret) here, so
+# each group gets its own revocable links without full user management.
 user = "ffeeddccbbaa99887766554433221100"
 
 # ---------------------------------------------------------------------------
