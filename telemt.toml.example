@@ -1,0 +1,96 @@
+# telemt.toml.example — annotated reference for the config entrypoint.sh
+# generates. Every key below was checked against the Telemt 3.5.17 docs:
+#   https://github.com/telemt/telemt/blob/main/docs/Config_params/CONFIG_PARAMS.en.md
+#   https://github.com/telemt/telemt/blob/main/docs/WEB/WEB_PROXY.en.md
+# All values are FAKE samples. Never commit a real secret.
+
+# Legacy top-level link visibility: print tg:// links for all users at
+# startup. (Modern equivalent: [general.links] show.)
+show_link = "*"
+
+[general]
+# Route through Telegram's middle-proxy layer. REQUIRED for the sponsored
+# channel: the ad tag only travels via the middle-proxy layer; a direct
+# connection cannot carry it. entrypoint.sh sets this from SPONSOR_ENABLED.
+use_middle_proxy = true
+# Sponsored-channel tag issued by @MTProxybot (exactly 32 hex chars).
+# Only meaningful together with use_middle_proxy = true AND the separate
+# "Set promotion" step inside @MTProxybot (see docs/SETUP.md).
+ad_tag = "00112233445566778899aabbccddeeff"
+
+[general.modes]
+# Enabled client modes. classic = plain secret, secure = "dd" secret,
+# tls = FakeTLS "ee" secret. Defaults are false/false/true; this kit
+# enables all three so one secret serves every client generation.
+classic = true
+secure = true
+tls = true
+
+[general.links]
+# Public endpoint written into the tg:// links Telemt prints at startup.
+# On Railway these are the TCP proxy domain and port (NOT the internal
+# port). entrypoint.sh only writes this table when PUBLIC_HOST is set.
+public_host = "example.proxy.rlwy.net"
+public_port = 44321
+
+[server]
+# Internal MTProxy listen port. On Railway, point the TCP proxy at this
+# port (3128). Telemt's own default is 443; containers are not required
+# to use it.
+port = 3128
+listen_addr_ipv4 = "0.0.0.0"
+
+[censorship]
+# FakeTLS fronting (SNI) domain. It is baked into every "ee" link:
+# changing it INVALIDATES all previously distributed ee links — re-issue
+# them through the gist landing page (see the rotation runbook in
+# docs/SETUP.md). The kit default is www.microsoft.com, deliberately not
+# www.cloudflare.com (throttled on all major Iranian ISPs, Nov 2026).
+tls_domain = "www.microsoft.com"
+
+[access.users]
+# User name -> MTProxy secret (exactly 32 hex chars). One user is enough
+# for a personal proxy; add more lines for per-person secrets/quotas.
+user = "ffeeddccbbaa99887766554433221100"
+
+# ---------------------------------------------------------------------------
+# WEB lane (Lane B) — only present when WEB_ENABLED=true.
+# Telemt does NOT terminate TLS: a terminator (here: the Cloudflare
+# Worker in worker/, via the Railway HTTPS domain and panel.py) forwards
+# plain HTTP/1.1 to this loopback listener.
+# ---------------------------------------------------------------------------
+
+[[server.listeners]]
+ip = "127.0.0.1"
+port = 18080
+transport = "web"
+proxy_protocol = false
+web_client_ip_source = "x_forwarded_for"
+web_trusted_proxy_cidrs = ["127.0.0.1/32"]
+
+[web]
+enabled = true
+# "https" is the only carrier Telegram iOS supports; keep it unless you
+# only serve Telegram Desktop and have measured a benefit from lanes.
+carrier = "https"
+
+[[web.vhosts]]
+# The public WEB hostname (your Cloudflare Worker domain).
+host = "proxy.example.com"
+# REQUIRED: the concrete public IP this hostname resolves to, port 443.
+# It participates in Telemt's inner relay destination tuple. Behind
+# Cloudflare this is an anycast IP — see STATE.md for the caveat.
+public_addr = "203.0.113.10:443"
+
+[web.vhosts.decoy]
+# What unauthenticated visitors see. http_upstream proxies to a private
+# decoy origin (panel.py serves decoy/index.html on 127.0.0.1:18081).
+# Alternative: mode = "static_directory" with directory = "/app/decoy".
+mode = "http_upstream"
+upstream = "http://127.0.0.1:18081"
+
+[[web.vhosts.profiles]]
+# Which user is exposed over WEB, and in which secret representation.
+# "ee" is NOT supported in WEB mode; use "dd" (or "plain").
+user = "user"
+secret_mode = "dd"

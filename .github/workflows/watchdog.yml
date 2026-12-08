@@ -1,0 +1,56 @@
+name: watchdog
+
+# Checks the MeowStable endpoints every 30 minutes and republishes the
+# gist landing page with fresh status. The fail-counter file is carried
+# between runs via actions/cache so the "2 consecutive failures" rule
+# survives stateless runners.
+#
+# Required repository secrets:
+#   LANDING_STATE_JSON  Full contents of landing_state.json (contains the
+#                       core secret — keep this repository PRIVATE).
+#   GIST_TOKEN          GitHub token with gist scope.
+#   GIST_ID             Id of the landing gist.
+# Optional:
+#   GIST_FILENAME       File inside the gist (default: landing.md).
+#   TG_BOT_TOKEN        Telegram bot token for transition alerts.
+#   TG_CHAT_ID          Telegram chat id for transition alerts.
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore watchdog fail counters
+        uses: actions/cache@v4
+        with:
+          path: watchdog_state.json
+          key: watchdog-state-${{ github.run_id }}
+          restore-keys: |
+            watchdog-state-
+
+      - name: Write landing state from secret
+        env:
+          LANDING_STATE_JSON: ${{ secrets.LANDING_STATE_JSON }}
+        run: printf '%s' "$LANDING_STATE_JSON" > landing/landing_state.json
+
+      - name: Run checks and republish landing
+        env:
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_FILENAME: ${{ secrets.GIST_FILENAME }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python3 watchdog/check.py

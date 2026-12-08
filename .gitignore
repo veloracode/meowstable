@@ -1,0 +1,15 @@
+# Real secrets and live state — never commit these.
+landing/landing_state.json
+watchdog_state.json
+telemt.toml
+.env
+*.secret
+
+# Runtime artefacts
+__pycache__/
+*.pyc
+data/
+cache/
+tlsfront/
+proxy-secret
+telemt.limit.json
