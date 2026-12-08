@@ -20,6 +20,12 @@ on:
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
+# Never let two runs overlap: both would restore the same fail
+# counters, decide the same transition and double-fire the alert.
+concurrency:
+  group: watchdog
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

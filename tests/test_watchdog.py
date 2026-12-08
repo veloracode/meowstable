@@ -118,6 +118,99 @@ def main():
         counters = json.load(fh)
     check(counters.get("native") == 2, "fail counter persisted = 2")
 
+    print("test_watchdog: regression — http_check over plain HTTP")
+    # http_check used to pass context=None to HTTPConnection, which
+    # raises TypeError; the blanket except turned that into a permanent
+    # "down" for every http:// URL.
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class OkHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    http_srv = HTTPServer(("127.0.0.1", 0), OkHandler)
+    http_port = http_srv.server_address[1]
+    threading.Thread(target=http_srv.serve_forever, daemon=True).start()
+    check(wd.http_check(f"http://127.0.0.1:{http_port}/health", 200) is True,
+          "http_check returns True for a live plain-HTTP endpoint")
+    http_srv.shutdown()
+
+    print("test_watchdog: regression — Actions mode transition fires once")
+    # In the GitHub Actions deployment the landing state file is
+    # rewritten from a secret on EVERY run (its status block is stale),
+    # while the watchdog state file persists via cache. The transition
+    # baseline must come from the persisted file, or the same
+    # up->down transition (and Telegram alert) re-fires every run.
+    import contextlib
+    import io
+    import time
+
+    tmp2 = tempfile.mkdtemp()
+    state2_path = os.path.join(tmp2, "landing_state.json")
+    watchdog2_path = os.path.join(tmp2, "watchdog_state.json")
+    listener2 = Listener()
+    pristine = {
+        "title": "Test proxy",
+        "core_secret": "00112233445566778899aabbccddeeff",
+        "native_host": "127.0.0.1",
+        "native_port": listener2.port,
+        "tls_domain": "www.microsoft.com",
+        "status": {"native": "up"},
+    }
+
+    def actions_run():
+        # Simulate the workflow: state rewritten from the "secret".
+        with open(state2_path, "w") as fh:
+            json.dump(pristine, fh)
+        os.environ["LANDING_STATE"] = state2_path
+        os.environ["WATCHDOG_STATE"] = watchdog2_path
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            wd.main()
+        return buf.getvalue().count("transition native:")
+
+    with listener2:
+        total = actions_run()
+    deadline = time.time() + 5
+    while time.time() < deadline and wd.tcp_check("127.0.0.1", listener2.port):
+        time.sleep(0.1)
+    total += actions_run()  # 1st failure: keeps "up", no transition
+    total += actions_run()  # 2nd failure: -> down, transition fires
+    total += actions_run()  # still down: must NOT fire again
+    check(total == 1,
+          f"transition fires exactly once across Actions runs (got {total})")
+
+    print("test_watchdog: regression — empty GIST_FILENAME falls back")
+    # The workflow exports GIST_FILENAME even when the optional secret
+    # is unset (present-but-empty). An empty filename must not reach
+    # the gist API; the documented default has to apply.
+    tmp3 = tempfile.mkdtemp()
+    state3_path = os.path.join(tmp3, "landing_state.json")
+    with open(state3_path, "w") as fh:
+        json.dump({"core_secret": "00112233445566778899aabbccddeeff"}, fh)
+    os.environ["LANDING_STATE"] = state3_path
+    os.environ["WATCHDOG_STATE"] = os.path.join(tmp3, "watchdog_state.json")
+    os.environ["GIST_TOKEN"] = "test-token"
+    os.environ["GIST_ID"] = "test-gist"
+    os.environ["GIST_FILENAME"] = ""
+    captured = {}
+    real_patch = wd.patch_gist
+    wd.patch_gist = lambda t, g, f, c: captured.update(filename=f) or 200
+    try:
+        rc = wd.main()
+    finally:
+        wd.patch_gist = real_patch
+        for var in ("GIST_TOKEN", "GIST_ID", "GIST_FILENAME"):
+            os.environ.pop(var, None)
+    check(rc == 0 and captured.get("filename") == "landing.md",
+          "empty GIST_FILENAME -> landing.md is patched")
+
     if failures:
         print(f"test_watchdog: {len(failures)} FAILURE(S)")
         return 1

@@ -18,6 +18,9 @@ State fields:
     core_secret     32 hex chars — the plain MTProxy secret.
     tls_domain      FakeTLS SNI domain used to build the ee link.
     web_fqdn        Lane B hostname (or "" to omit the WEB link).
+    panel_url       Optional Railway HTTPS domain of the service; the
+                    watchdog probes <panel_url>/health (alert-only,
+                    never published on the landing page).
     status          {"native": "up"|"down"|"unknown", "web": ...}
     last_checked    ISO-8601 timestamp string (or "" if never checked).
 """
@@ -35,6 +38,31 @@ def is_hex32(value):
     )
 
 
+def valid_host(value):
+    """Same rule as entrypoint.sh's valid_hostname: ASCII LDH labels.
+    Keeps typos (spaces, '&', quotes) from silently publishing broken
+    or misleading links."""
+    if not isinstance(value, str) or not value or len(value) > 253:
+        return False
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+    if any(c not in allowed for c in value):
+        return False
+    return all(
+        label and not label.startswith("-") and not label.endswith("-")
+        for label in value.split(".")
+    )
+
+
+def valid_port(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 1 <= value <= 65535
+    if isinstance(value, str) and value.isdigit():
+        return 1 <= int(value) <= 65535
+    return False
+
+
 def build_links(state):
     secret = state.get("core_secret", "")
     if not is_hex32(secret):
@@ -45,6 +73,16 @@ def build_links(state):
     tls_domain = state.get("tls_domain", "")
     links = {}
     if host and port:
+        if not valid_host(host):
+            raise ValueError(f"native_host is not a valid hostname/IP: {host!r}")
+        if not valid_port(port):
+            raise ValueError(f"native_port is not a valid port: {port!r}")
+        if not tls_domain:
+            raise ValueError(
+                "tls_domain is required to build the ee (FakeTLS) link"
+            )
+        if not valid_host(tls_domain):
+            raise ValueError(f"tls_domain is not a valid hostname: {tls_domain!r}")
         hex_domain = tls_domain.encode("utf-8").hex()
         ee_value = "ee" + secret + hex_domain
         links["ee"] = (
@@ -55,6 +93,8 @@ def build_links(state):
         )
     web_fqdn = state.get("web_fqdn", "")
     if web_fqdn:
+        if not valid_host(web_fqdn):
+            raise ValueError(f"web_fqdn is not a valid hostname: {web_fqdn!r}")
         # Root WEB links keep the legacy hex secret form ("dd" + secret);
         # Telemt prints the authoritative link at startup — if they ever
         # disagree, trust Telemt's output.
@@ -114,11 +154,18 @@ def render(state):
 
 
 def main(argv):
-    args = [a for a in argv[1:] if not a.startswith("-")]
     out_path = None
-    if "-o" in argv:
-        out_path = argv[argv.index("-o") + 1]
-    state_path = args[0] if args else "landing_state.json"
+    positional = []
+    args = argv[1:]
+    i = 0
+    while i < len(args):
+        if args[i] == "-o" and i + 1 < len(args):
+            out_path = args[i + 1]
+            i += 2
+        else:
+            positional.append(args[i])
+            i += 1
+    state_path = positional[0] if positional else "landing_state.json"
     with open(state_path, "r", encoding="utf-8") as fh:
         state = json.load(fh)
     text = render(state)

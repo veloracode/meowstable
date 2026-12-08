@@ -1,7 +1,8 @@
 # MeowStable — Lane A image.
 # Deliberately thin: the Telemt binary is NOT baked in. entrypoint.sh
-# downloads the pinned, checksum-verified Telemt release at container start,
-# so bumping the version never requires rebuilding this image.
+# downloads the pinned Telemt release at container start (sha256-verified
+# when TELEMT_SHA256 is pinned there; upstream publishes no checksum
+# file), so bumping the version never requires rebuilding this image.
 FROM debian:bookworm-slim
 
 RUN apt-get update \
@@ -10,7 +11,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY entrypoint.sh panel.py /app/
+COPY entrypoint.sh panel.py panel_ui.html /app/
 COPY decoy/ /app/decoy/
 RUN chmod +x /app/entrypoint.sh \
  && mkdir -p /data

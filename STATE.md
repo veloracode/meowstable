@@ -80,6 +80,23 @@ Source: `docs/Config_params/CONFIG_PARAMS.en.md`, `docs/WEB/WEB_PROXY.en.md`,
 - Railway's current AUP enforcement in practice (proxies are prohibited
   on paper; see docs/SETUP.md warning).
 
+## Hostile review (2026-12-08, post-publish)
+- Full log in `REVIEW.md`. Independent review by Runcrate
+  `openai/gpt-oss-120b` (6/7 files) + self re-read; DeepSeek, GLM
+  and Qwen review attempts were all refused by the free pool
+  (HTTP 529) — second-model coverage of `watchdog/check.py` is the
+  one open gap, to be closed by re-running the same prompts when
+  capacity returns.
+- 15 confirmed issues fixed (C1–C15 in REVIEW.md), each with a
+  regression test; 32 model findings rejected with evidence.
+  Highlights: TOML injection via env strings, out-of-range ports,
+  `getent hosts` IPv6-first, panel query-string (capability) log
+  leak, chunked-body drop + keep-alive desync, watchdog plain-HTTP
+  checks permanently "down", Actions-mode alert re-firing, empty
+  `GIST_FILENAME` breaking gist publishing.
+- `bash tests/run_all.sh` → ALL TESTS PASS after the fixes
+  (new suite: `tests/test_panel.py`).
+
 ## Build progress
 - [x] Research Telemt 3.5.17 schema + release assets
 - [x] Core files (Dockerfile, entrypoint.sh, panel.py, telemt.toml.example, railway.toml)

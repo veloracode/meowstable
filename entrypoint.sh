@@ -60,6 +60,70 @@ is_true() {
     esac
 }
 
+# Strict hostname check for values that land inside quoted TOML strings:
+# ASCII letters/digits/hyphens/dots only, no empty labels, labels may not
+# start or end with a hyphen. This keeps quotes, newlines and other TOML
+# metacharacters out of the generated config.
+valid_hostname() {
+    case "$1" in
+        ''|.*|*.|*..*|*[!A-Za-z0-9.-]*) return 1 ;;
+        -*|*-|*.-*|*-.*) return 1 ;;
+    esac
+    [ "${#1}" -le 253 ]
+}
+
+check_port() {
+    # $1 = variable name (for messages), $2 = value
+    case "$2" in
+        ''|*[!0-9]*) die "$1 must be a number." ;;
+    esac
+    if [ "$((10#$2))" -lt 1 ] || [ "$((10#$2))" -gt 65535 ]; then
+        die "$1 must be between 1 and 65535."
+    fi
+}
+
+# --- Panel-saved settings --------------------------------------------------
+# The admin panel (panel.py) saves operator changes to panel-settings.json
+# in the data dir. Apply them ONCE here, before any validation below, so
+# the values flow through the same checks as environment variables. The
+# file is then renamed to panel-settings.applied.json: its presence tells
+# the panel the settings are live; a fresh panel-settings.json means
+# "saved, waiting for a restart".
+PANEL_SETTINGS_FILE="${PANEL_SETTINGS_FILE:-}"
+if [ -z "$PANEL_SETTINGS_FILE" ]; then
+    _ms_dir="${DATA_DIR:-/data}"
+    if ! mkdir -p "$_ms_dir" 2>/dev/null || [ ! -w "$_ms_dir" ]; then
+        _ms_dir="/app/data"
+    fi
+    PANEL_SETTINGS_FILE="$_ms_dir/panel-settings.json"
+fi
+export PANEL_SETTINGS_FILE
+if [ -f "$PANEL_SETTINGS_FILE" ]; then
+    log "Applying panel-saved settings from $PANEL_SETTINGS_FILE"
+    eval "$(python3 - "$PANEL_SETTINGS_FILE" <<'PYEOF'
+import json, shlex, sys
+try:
+    with open(sys.argv[1]) as fh:
+        s = json.load(fh)
+except Exception:
+    sys.exit(0)
+def emit(name, value):
+    print("%s=%s" % (name, shlex.quote(str(value))))
+if isinstance(s.get("sponsor_enabled"), bool):
+    emit("SPONSOR_ENABLED", "true" if s["sponsor_enabled"] else "false")
+if isinstance(s.get("ad_tag"), str):
+    emit("AD_TAG", s["ad_tag"])
+if isinstance(s.get("tls_domain"), str):
+    emit("TLS_DOMAIN", s["tls_domain"])
+if isinstance(s.get("web_enabled"), bool):
+    emit("WEB_ENABLED", "true" if s["web_enabled"] else "false")
+if isinstance(s.get("web_fqdn"), str):
+    emit("WEB_FQDN", s["web_fqdn"])
+PYEOF
+)"
+    mv "$PANEL_SETTINGS_FILE" "$PANEL_SETTINGS_FILE.applied"
+fi
+
 # --- USER_SECRET -----------------------------------------------------------
 USER_SECRET="${USER_SECRET:-}"
 if [ -z "$USER_SECRET" ]; then
@@ -90,23 +154,26 @@ fi
 
 # --- TLS domain ------------------------------------------------------------
 TLS_DOMAIN="${TLS_DOMAIN:-www.microsoft.com}"
+valid_hostname "$TLS_DOMAIN" || die "TLS_DOMAIN '$TLS_DOMAIN' is not a valid domain name."
 case "$TLS_DOMAIN" in
-    *' '*|*'/'*|*'..'*|'') die "TLS_DOMAIN '$TLS_DOMAIN' is not a valid domain name." ;;
     *.*) : ;;
     *) die "TLS_DOMAIN '$TLS_DOMAIN' must be a domain name containing a dot." ;;
 esac
 
 # --- Ports -----------------------------------------------------------------
 MTPROXY_PORT="${MTPROXY_PORT:-3128}"
-case "$MTPROXY_PORT" in *[!0-9]*) die "MTPROXY_PORT must be a number." ;; esac
+check_port MTPROXY_PORT "$MTPROXY_PORT"
 PANEL_PORT="${PANEL_PORT:-${PORT:-}}"
 if [ -n "$PANEL_PORT" ]; then
-    case "$PANEL_PORT" in *[!0-9]*) die "PANEL_PORT/PORT must be a number." ;; esac
+    check_port PANEL_PORT "$PANEL_PORT"
 fi
 PUBLIC_HOST="${PUBLIC_HOST:-}"
+if [ -n "$PUBLIC_HOST" ]; then
+    valid_hostname "$PUBLIC_HOST" || die "PUBLIC_HOST '$PUBLIC_HOST' is not a valid hostname or IPv4 address."
+fi
 PUBLIC_PORT="${PUBLIC_PORT:-}"
 if [ -n "$PUBLIC_PORT" ]; then
-    case "$PUBLIC_PORT" in *[!0-9]*) die "PUBLIC_PORT must be a number." ;; esac
+    check_port PUBLIC_PORT "$PUBLIC_PORT"
 fi
 
 # --- WEB lane --------------------------------------------------------------
@@ -114,14 +181,21 @@ WEB_ENABLED="${WEB_ENABLED:-false}"
 WEB_FQDN="${WEB_FQDN:-}"
 WEB_PORT="${WEB_PORT:-18080}"
 WEB_PUBLIC_IP="${WEB_PUBLIC_IP:-}"
-case "$WEB_PORT" in *[!0-9]*) die "WEB_PORT must be a number." ;; esac
+check_port WEB_PORT "$WEB_PORT"
 if is_true "$WEB_ENABLED"; then
     [ -n "$WEB_FQDN" ] || die "WEB_ENABLED=true requires WEB_FQDN (the Cloudflare Worker hostname)."
-    case "$WEB_FQDN" in *' '*|*'/'*|*':'*) die "WEB_FQDN must be a bare hostname, no scheme/port/path." ;; esac
+    valid_hostname "$WEB_FQDN" || die "WEB_FQDN must be a bare hostname, no scheme/port/path."
+    case "$WEB_FQDN" in
+        *.*) : ;;
+        *) die "WEB_FQDN '$WEB_FQDN' must be a fully qualified domain name containing a dot." ;;
+    esac
     if [ -z "$WEB_PUBLIC_IP" ]; then
         # Telemt requires public_addr to be the concrete public IP of the
         # WEB endpoint. Behind Cloudflare this is an anycast IP of the FQDN.
-        WEB_PUBLIC_IP="$(getent hosts "$WEB_FQDN" | awk 'NR==1 {print $1}')"
+        # ahostsv4: only IPv4 answers are acceptable here; a plain
+        # `getent hosts` may return an AAAA record first on dual-stack
+        # names and the IPv4 check below would then abort a valid setup.
+        WEB_PUBLIC_IP="$(getent ahostsv4 "$WEB_FQDN" | awk 'NR==1 {print $1}')"
         [ -n "$WEB_PUBLIC_IP" ] || die "Could not resolve WEB_FQDN '$WEB_FQDN'. Set WEB_PUBLIC_IP explicitly."
         log "WEB_PUBLIC_IP resolved from DNS: $WEB_PUBLIC_IP"
     fi
@@ -228,6 +302,24 @@ if [ "${MEOWSTABLE_GENERATE_ONLY:-}" = "1" ]; then
     exit 0
 fi
 
+# --- Panel / health server -------------------------------------------------
+# Started BEFORE the Telemt download so /health answers during the
+# download too; a slow or blocked GitHub download must not leave the
+# service without a health endpoint for Railway's whole check window.
+if [ -n "$PANEL_PORT" ]; then
+    PANEL_PORT="$PANEL_PORT" WEB_RELAY_PORT="$WEB_PORT" WEB_ENABLED="$WEB_ENABLED" \
+    WEB_FQDN="$WEB_FQDN" DECOY_DIR="/app/decoy" \
+    USER_SECRET="$USER_SECRET" PUBLIC_HOST="$PUBLIC_HOST" PUBLIC_PORT="$PUBLIC_PORT" \
+    RAILWAY_TCP_PROXY_DOMAIN="${RAILWAY_TCP_PROXY_DOMAIN:-}" \
+    RAILWAY_TCP_PROXY_PORT="${RAILWAY_TCP_PROXY_PORT:-}" \
+    TLS_DOMAIN="$TLS_DOMAIN" AD_TAG="$AD_TAG" SPONSOR_ENABLED="$SPONSOR_ENABLED" \
+    MTPROXY_PORT="$MTPROXY_PORT" DATA_DIR="$DATA_DIR" \
+    PANEL_PASSWORD="${PANEL_PASSWORD:-}" PANEL_SETTINGS_FILE="$PANEL_SETTINGS_FILE" \
+    TELEMT_VERSION="$TELEMT_VERSION" \
+    python3 /app/panel.py &
+    log "Panel/health server on port $PANEL_PORT (WEB relay -> 127.0.0.1:$WEB_PORT)"
+fi
+
 # --- Download Telemt (pinned, verified) ------------------------------------
 arch="$(uname -m)"
 case "$arch" in
@@ -262,13 +354,6 @@ if [ ! -x "$BIN_DIR/telemt" ]; then
     rm -rf "$tmp"
 fi
 log "Telemt binary: $("$BIN_DIR/telemt" --version 2>/dev/null || echo "version output unavailable")"
-
-# --- Panel / health server -------------------------------------------------
-if [ -n "$PANEL_PORT" ]; then
-    PANEL_PORT="$PANEL_PORT" WEB_RELAY_PORT="$WEB_PORT" WEB_ENABLED="$WEB_ENABLED" \
-    WEB_FQDN="$WEB_FQDN" DECOY_DIR="/app/decoy" python3 /app/panel.py &
-    log "Panel/health server on port $PANEL_PORT (WEB relay -> 127.0.0.1:$WEB_PORT)"
-fi
 
 cd "$DATA_DIR"
 exec "$BIN_DIR/telemt" "$CONFIG_PATH"

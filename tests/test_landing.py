@@ -52,6 +52,51 @@ def main():
     except ValueError:
         check(True, "invalid core_secret raises")
 
+    try:
+        gen.build_links({"core_secret": secret, "native_host": "h.example",
+                         "native_port": 443, "tls_domain": ""})
+        check(False, "missing tls_domain raises (no silent broken ee link)")
+    except ValueError:
+        check(True, "missing tls_domain raises (no silent broken ee link)")
+
+    for bad, label in (
+        ({"native_host": "evil host&x=1", "native_port": 443,
+          "tls_domain": "www.microsoft.com"}, "host with space/& raises"),
+        ({"native_host": "h.example", "native_port": "443&callback=x",
+          "tls_domain": "www.microsoft.com"}, "port with injected param raises"),
+        ({"native_host": "h.example", "native_port": 70000,
+          "tls_domain": "www.microsoft.com"}, "port above 65535 raises"),
+        ({"native_host": "h.example", "native_port": 443,
+          "tls_domain": "bad domain"}, "tls_domain with space raises"),
+        ({"web_fqdn": "bad/fqdn"}, "web_fqdn with slash raises"),
+    ):
+        bad_state = {"core_secret": secret}
+        bad_state.update(bad)
+        try:
+            gen.build_links(bad_state)
+            check(False, label)
+        except ValueError:
+            check(True, label)
+
+    # Regression: `-o` must work in either position relative to the
+    # state path (the old parser took the -o value AS the state path).
+    import subprocess
+    import tempfile
+    tmp = tempfile.mkdtemp()
+    state_file = os.path.join(tmp, "state.json")
+    with open(state_file, "w") as fh:
+        json.dump(state, fh)
+    script = os.path.join(ROOT, "landing", "generate_landing.py")
+    for argv, label in (
+        (["-o", os.path.join(tmp, "a.md"), state_file], "-o before state path"),
+        ([state_file, "-o", os.path.join(tmp, "b.md")], "-o after state path"),
+    ):
+        proc = subprocess.run([sys.executable, script] + argv,
+                              capture_output=True, text=True, timeout=30)
+        out_file = argv[1] if argv[0] == "-o" else argv[2]
+        check(proc.returncode == 0 and os.path.exists(out_file),
+              f"CLI {label} works")
+
     if failures:
         print(f"test_landing: {len(failures)} FAILURE(S)")
         return 1

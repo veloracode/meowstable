@@ -18,7 +18,10 @@ status. Design rules:
 Environment:
     LANDING_STATE   Path to the landing state JSON
                     (default: <repo>/landing/landing_state.json).
-    WATCHDOG_STATE  Path to the fail-counter JSON
+    WATCHDOG_STATE  Path to the watchdog state JSON: fail counters plus
+                    the last decided status per endpoint (the transition
+                    baseline; the landing state's own status block is
+                    treated as stale input).
                     (default: <repo>/watchdog_state.json).
     GIST_TOKEN      GitHub token with gist scope.
     GIST_ID         Id of the landing gist.
@@ -69,14 +72,16 @@ def http_check(url, expect_status=200):
     """True if an HTTP(S) GET returns expect_status."""
     try:
         parts = urlparse(url)
-        conn_cls = (
-            http.client.HTTPSConnection
-            if parts.scheme == "https"
-            else http.client.HTTPConnection
-        )
-        conn = conn_cls(parts.hostname, parts.port, timeout=TIMEOUT,
-                        context=ssl.create_default_context()
-                        if parts.scheme == "https" else None)
+        if parts.scheme == "https":
+            conn = http.client.HTTPSConnection(
+                parts.hostname, parts.port, timeout=TIMEOUT,
+                context=ssl.create_default_context())
+        else:
+            # NOTE: HTTPConnection has no `context` parameter; passing
+            # one raises TypeError, which the blanket except below would
+            # silently turn into "down" for every plain-http URL.
+            conn = http.client.HTTPConnection(
+                parts.hostname, parts.port, timeout=TIMEOUT)
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
@@ -194,36 +199,56 @@ def main():
         print(f"watchdog: cannot read landing state at {state_path}", file=sys.stderr)
         return 1
 
-    counters = read_json(watchdog_path, {})
+    persisted = read_json(watchdog_path, {})
+    counters = {
+        k: v for k, v in persisted.items() if isinstance(v, int)
+    }
+    # The last DECIDED statuses ride in the same persisted file (under
+    # "_status"). They are the transition baseline: in the GitHub
+    # Actions deployment the landing state file is rewritten from a
+    # secret on every run, so its `status` block is stale input, and
+    # comparing against it would re-fire the same transition (and the
+    # same Telegram alert) on every single run.
+    prev_status = persisted.get("_status")
+    if not isinstance(prev_status, dict):
+        prev_status = {}
     old_status = dict(state.get("status") or {})
     new_status = dict(old_status)
     transitions = []
+    decided_map = {}
 
     for name, fn in CHECKS.items():
         result = fn(state)
         if result is None:
             continue  # endpoint not configured
+        baseline = prev_status.get(name, old_status.get(name, "unknown"))
         if result:
             counters[name] = 0
             decided = "up"
         else:
             counters[name] = counters.get(name, 0) + 1
-            decided = "down" if counters[name] >= FAIL_THRESHOLD else old_status.get(name, "unknown")
-        if decided != old_status.get(name, "unknown"):
-            transitions.append((name, old_status.get(name, "unknown"), decided))
+            decided = "down" if counters[name] >= FAIL_THRESHOLD else baseline
+        decided_map[name] = decided
+        if decided != baseline:
+            transitions.append((name, baseline, decided))
         if name in ("native", "web"):  # panel is alert-only, not published
             new_status[name] = decided
 
     state["status"] = new_status
     state["last_checked"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     write_json(state_path, state)
-    write_json(watchdog_path, counters)
+    merged_status = dict(prev_status)
+    merged_status.update(decided_map)
+    write_json(watchdog_path, {**counters, "_status": merged_status})
 
     rendered = landing_gen.render(state)
 
     token, gist_id = os.environ.get("GIST_TOKEN"), os.environ.get("GIST_ID")
     if token and gist_id:
-        filename = os.environ.get("GIST_FILENAME", "landing.md")
+        # `or`, not .get(..., default): the workflow exports the var
+        # even when the optional secret is unset, i.e. present-but-empty,
+        # and an empty filename makes the gist API reject the PATCH.
+        filename = os.environ.get("GIST_FILENAME") or "landing.md"
         status = patch_gist(token, gist_id, filename, rendered)
         print(f"watchdog: gist patched (HTTP {status})")
     else:

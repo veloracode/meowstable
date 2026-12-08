@@ -104,6 +104,27 @@ def main():
     proc, _ = run_entrypoint({"USER_SECRET": SECRET, "WEB_ENABLED": "true"})
     check(proc.returncode != 0, "WEB_ENABLED without WEB_FQDN rejected")
 
+    print("test_entrypoint: regression — TOML injection / port range")
+    proc, _ = run_entrypoint({
+        "USER_SECRET": SECRET,
+        "PUBLIC_HOST": 'evil"\n[general]\nuse_middle_proxy = true\nx = "',
+    })
+    check(proc.returncode != 0, "PUBLIC_HOST with quote/newline rejected (TOML injection)")
+    proc, _ = run_entrypoint({"USER_SECRET": SECRET, "TLS_DOMAIN": 'a.b"x'})
+    check(proc.returncode != 0, "TLS_DOMAIN with quote rejected (TOML injection)")
+    proc, _ = run_entrypoint({
+        "USER_SECRET": SECRET, "WEB_ENABLED": "true",
+        "WEB_FQDN": 'a.b"x', "WEB_PUBLIC_IP": "203.0.113.10",
+    })
+    check(proc.returncode != 0, "WEB_FQDN with quote rejected (TOML injection)")
+    proc, _ = run_entrypoint({"USER_SECRET": SECRET, "MTPROXY_PORT": "99999"})
+    check(proc.returncode != 0, "MTPROXY_PORT above 65535 rejected")
+    proc, _ = run_entrypoint({
+        "USER_SECRET": SECRET, "PUBLIC_HOST": "h.example.com",
+        "PUBLIC_PORT": "70000",
+    })
+    check(proc.returncode != 0, "PUBLIC_PORT above 65535 rejected")
+
     if failures:
         print(f"test_entrypoint: {len(failures)} FAILURE(S)")
         return 1
