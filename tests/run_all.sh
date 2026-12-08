@@ -19,6 +19,7 @@ run python3 tests/test_entrypoint.py
 run python3 tests/test_landing.py
 run python3 tests/test_watchdog.py
 run python3 tests/test_panel.py
+run python3 tests/test_round6.py
 run bash tests/test_syntax.sh
 
 if [ "$overall" -eq 0 ]; then

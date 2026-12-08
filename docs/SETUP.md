@@ -53,6 +53,19 @@ minutes for a rebuild (see the runbook at the end).
       Telegram and confirm it connects. This in-country test outranks
       every other check in this document.
 
+**Cost & sleep on Railway Free (checked 2026-12-08).** The Free plan
+now includes **$5/month** of usage credit (raised from $1 in Railway's
+2026-12-04 changelog) — that credit is the whole budget; when it is
+spent, services stop until the next month. Free services also **sleep
+after ~5–10 minutes without outbound traffic** and wake on the next
+request, so a first connection after an idle period can be slow, and
+the watchdog's landing status may show wake-up latency. Whether an
+inbound **TCP-proxy** connection wakes a sleeping service is
+**unverified**: if it does not, Lane A on Free silently fails its
+first connect after idle and needs an always-on (paid) plan. Date any
+cost assumption — Railway has changed these terms before and can
+again.
+
 ## 2. Landing gist
 
 - [ ] Create a **public** gist containing one file named `landing.md`

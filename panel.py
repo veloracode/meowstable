@@ -29,8 +29,19 @@ panel-settings.applied.json, so:
   * panel-settings.json present  -> changes are pending a restart
   * only .applied.json present   -> changes are live in the engine
 
-The panel never restarts Telemt itself; POST /api/settings answers
+The panel never restarts Telemt itself. After a settings save it asks
+Telemt's loopback Control API ([server.api], TELEMT_API_PORT) to hot
+reload (POST /v1/system/reload) and answers applied_via="reload" when
+that succeeds; on any failure it falls back to
 {"restart_required": true} and the operator restarts the service.
+The same API feeds /panel/api/status with real engine numbers
+(/v1/stats/summary + /v1/stats/users); when it is unreachable the
+status falls back to a plain TCP probe and says so (stats_source).
+Settings can be exported/imported as JSON via
+/panel/api/settings/export|import (the export never contains the core
+USER_SECRET). /panel/api/version compares the pinned TELEMT_VERSION
+with the latest GitHub release — only when the operator clicks the
+check button in the UI; nothing polls in the background.
 
 The default Telemt WEB carrier is "https" (plain HTTP requests + long
 polling), which this simple relay supports. WebSocket carriers are NOT
@@ -51,6 +62,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -69,6 +81,16 @@ PANEL_UI_FILE = os.environ.get(
 )
 TELEMT_VERSION = os.environ.get("TELEMT_VERSION", "3.5.17")
 USER_SECRET = os.environ.get("USER_SECRET", "").lower()
+
+# Telemt Control API: loopback only (entrypoint.sh binds [server.api]
+# to 127.0.0.1 with a loopback whitelist). TELEMT_API_PORT must match
+# the port entrypoint.sh wrote into telemt.toml.
+TELEMT_API_PORT = int(os.environ.get("TELEMT_API_PORT", "9277"))
+TELEMT_API_TIMEOUT = 2.0
+# Manual version check only (A9): the operator clicks, we fetch once.
+LATEST_RELEASE_URL = os.environ.get(
+    "TELEMT_LATEST_URL",
+    "https://api.github.com/repos/telemt/telemt/releases/latest")
 
 SESSION_COOKIE = "ms_session"
 SESSION_TTL = 8 * 3600
@@ -161,6 +183,7 @@ def effective_settings():
         "tls_domain": os.environ.get("TLS_DOMAIN", "www.microsoft.com"),
         "web_enabled": is_true(os.environ.get("WEB_ENABLED", "false")),
         "web_fqdn": os.environ.get("WEB_FQDN", ""),
+        "unknown_sni_mask": is_true(os.environ.get("UNKNOWN_SNI_MASK", "false")),
     }
     for layer in (applied, pending):
         for key in eff:
@@ -169,6 +192,51 @@ def effective_settings():
     eff["ad_tag"] = str(eff["ad_tag"]).lower()
     eff["restart_required"] = bool(pending)
     return eff
+
+
+def validate_settings(data):
+    """Normalize + validate a settings payload. Shared by the settings
+    save endpoint and settings import, so both enforce identical rules.
+    Returns (settings, errors); settings is complete only when errors
+    is empty."""
+    sponsor_enabled = bool(data.get("sponsor_enabled", False))
+    web_enabled = bool(data.get("web_enabled", False))
+    unknown_sni_mask = bool(data.get("unknown_sni_mask", False))
+    ad_tag = str(data.get("ad_tag", "") or "").strip().lower()
+    tls_domain = str(data.get("tls_domain", "") or "").strip()
+    web_fqdn = str(data.get("web_fqdn", "") or "").strip()
+
+    errors = []
+    if ad_tag and not is_hex32(ad_tag):
+        errors.append("ad_tag must be exactly 32 hex characters (from @MTProxybot)")
+    if sponsor_enabled and not ad_tag:
+        errors.append("sponsor_enabled requires ad_tag")
+    if not valid_hostname(tls_domain) or "." not in tls_domain:
+        errors.append("tls_domain must be a valid domain name containing a dot")
+    if web_enabled:
+        if not valid_hostname(web_fqdn) or "." not in web_fqdn:
+            errors.append("web_enabled requires web_fqdn to be a valid fully qualified domain")
+    settings = {
+        "sponsor_enabled": sponsor_enabled,
+        "ad_tag": ad_tag,
+        "tls_domain": tls_domain,
+        "web_enabled": web_enabled,
+        "web_fqdn": web_fqdn,
+        "unknown_sni_mask": unknown_sni_mask,
+    }
+    return settings, errors
+
+
+def persist_settings(settings):
+    """Atomically write the pending settings file (mode 0600).
+    entrypoint.sh consumes it at the next container start."""
+    pending_path, _ = settings_paths()
+    tmp_path = pending_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, pending_path)
 
 
 def public_endpoint():
@@ -201,6 +269,121 @@ def engine_up():
             return True
     except OSError:
         return False
+
+
+# --- Telemt Control API (loopback) -------------------------------------------
+# Verified against Telemt 3.5.17's API reference
+# (docs/Architecture/API/API.md): responses use a success envelope
+# {"ok": true, "data": ...}; GET /v1/stats/summary returns
+# uptime_seconds / connections_total / connections_bad_total /
+# configured_users; GET /v1/stats/users returns per-user rows with
+# username / current_connections / total_octets / active_unique_ips;
+# POST /v1/system/reload answers 202. Schemas vary across versions, so
+# every field is treated as optional and parsing never raises.
+
+def _telemt_api_request(method, path, timeout=TELEMT_API_TIMEOUT):
+    """One Control API call; returns the unwrapped `data` member (or {}
+    for an accepted empty-body response), None on any failure."""
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", TELEMT_API_PORT,
+                                          timeout=timeout)
+        conn.request(method, path)
+        resp = conn.getresponse()
+        status = resp.status
+        raw = resp.read()
+        conn.close()
+    except OSError:
+        return None
+    if status not in (200, 201, 202):
+        return None
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(payload, dict):
+        if payload.get("ok") is False:
+            return None
+        data = payload.get("data")
+        return data if data is not None else payload
+    return payload
+
+
+def telemt_api_reload():
+    """Ask Telemt to hot-reload its config. True only when the API
+    accepted the request; the caller keeps the restart fallback."""
+    return _telemt_api_request("POST", "/v1/system/reload") is not None
+
+
+def telemt_stats():
+    """Real engine numbers from the Control API, or None when the API
+    is unreachable (the caller then falls back to the TCP probe)."""
+    summary = _telemt_api_request("GET", "/v1/stats/summary")
+    if not isinstance(summary, dict):
+        return None
+    stats = {
+        "uptime_seconds": summary.get("uptime_seconds"),
+        "connections_total": summary.get("connections_total"),
+        "connections_bad_total": summary.get("connections_bad_total"),
+        "configured_users": summary.get("configured_users"),
+        "active_connections": None,
+        "total_octets": None,
+        "users": None,
+    }
+    users = _telemt_api_request("GET", "/v1/stats/users")
+    if isinstance(users, list):
+        rows = []
+        total_octets = 0
+        active = 0
+        seen_octets = False
+        seen_active = False
+        for row in users:
+            if not isinstance(row, dict) or not row.get("username"):
+                continue
+            entry = {"username": row["username"]}
+            for key in ("current_connections", "total_octets",
+                        "active_unique_ips"):
+                if isinstance(row.get(key), (int, float)):
+                    entry[key] = row[key]
+            rows.append(entry)
+            if "total_octets" in entry:
+                total_octets += entry["total_octets"]
+                seen_octets = True
+            if "current_connections" in entry:
+                active += entry["current_connections"]
+                seen_active = True
+        stats["users"] = rows
+        if seen_octets:
+            stats["total_octets"] = total_octets
+        if seen_active:
+            stats["active_connections"] = active
+    return stats
+
+
+def fetch_latest_telemt_version(url=None):
+    """Latest Telemt release tag from the GitHub API, or None on any
+    failure (offline, rate-limited, malformed). Manual checks only."""
+    try:
+        req = urllib.request.Request(
+            url or LATEST_RELEASE_URL,
+            headers={"Accept": "application/vnd.github+json",
+                     "User-Agent": "MeowStable-panel"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    tag = payload.get("tag_name") if isinstance(payload, dict) else None
+    if not isinstance(tag, str) or not tag:
+        return None
+    return tag[1:] if tag.startswith("v") else tag
+
+
+def _version_tuple(value):
+    try:
+        return tuple(int(part) for part in str(value).split("."))
+    except ValueError:
+        return None
 
 
 # --- sessions --------------------------------------------------------------
@@ -436,8 +619,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         eff = effective_settings()
         host, port = public_endpoint()
-        self._send_json(200, {
-            "engine_up": engine_up(),
+        stats = telemt_stats()
+        body = {
             "telemt_version": TELEMT_VERSION,
             "uptime_seconds": int(time.time() - STARTED_AT),
             "sponsor_enabled": bool(eff["sponsor_enabled"]),
@@ -445,10 +628,51 @@ class PanelHandler(BaseHTTPRequestHandler):
             "tls_domain": eff["tls_domain"],
             "web_enabled": bool(eff["web_enabled"]),
             "web_fqdn": eff["web_fqdn"],
+            "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
             "public_host": host,
             "public_port": port,
             "restart_required": eff["restart_required"],
-        })
+            # "api" = numbers below come from Telemt's Control API;
+            # "probe" = API unreachable, only the TCP probe ran and the
+            # stat fields are null. The UI labels the two honestly.
+            "stats_source": "api" if stats is not None else "probe",
+            "connections_total": None,
+            "connections_bad_total": None,
+            "configured_users": None,
+            "active_connections": None,
+            "total_octets": None,
+            "users": None,
+        }
+        if stats is not None:
+            body["engine_up"] = True
+            if isinstance(stats["uptime_seconds"], (int, float)):
+                body["uptime_seconds"] = int(stats["uptime_seconds"])
+            for key in ("connections_total", "connections_bad_total",
+                        "configured_users", "active_connections",
+                        "total_octets", "users"):
+                body[key] = stats[key]
+        else:
+            body["engine_up"] = engine_up()
+        self._send_json(200, body)
+
+    def _api_version(self):
+        if not self._require_auth():
+            return
+        latest = fetch_latest_telemt_version()
+        if latest is None:
+            self._send_json(200, {"current": TELEMT_VERSION,
+                                  "latest": "unknown",
+                                  "update_available": None})
+            return
+        current_t = _version_tuple(TELEMT_VERSION)
+        latest_t = _version_tuple(latest)
+        if current_t is not None and latest_t is not None:
+            update = latest_t > current_t
+        else:
+            update = latest != TELEMT_VERSION
+        self._send_json(200, {"current": TELEMT_VERSION,
+                              "latest": latest,
+                              "update_available": update})
 
     def _api_links(self):
         if not self._require_auth():
@@ -465,6 +689,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             "tls_domain": eff["tls_domain"],
             "web_enabled": bool(eff["web_enabled"]),
             "web_fqdn": eff["web_fqdn"],
+            "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
             "restart_required": eff["restart_required"],
         })
 
@@ -474,46 +699,72 @@ class PanelHandler(BaseHTTPRequestHandler):
         data = self._json_body()
         if data is None:
             return
-        sponsor_enabled = bool(data.get("sponsor_enabled", False))
-        web_enabled = bool(data.get("web_enabled", False))
-        ad_tag = str(data.get("ad_tag", "") or "").strip().lower()
-        tls_domain = str(data.get("tls_domain", "") or "").strip()
-        web_fqdn = str(data.get("web_fqdn", "") or "").strip()
-
-        errors = []
-        if ad_tag and not is_hex32(ad_tag):
-            errors.append("ad_tag must be exactly 32 hex characters (from @MTProxybot)")
-        if sponsor_enabled and not ad_tag:
-            errors.append("sponsor_enabled requires ad_tag")
-        if not valid_hostname(tls_domain) or "." not in tls_domain:
-            errors.append("tls_domain must be a valid domain name containing a dot")
-        if web_enabled:
-            if not valid_hostname(web_fqdn) or "." not in web_fqdn:
-                errors.append("web_enabled requires web_fqdn to be a valid fully qualified domain")
+        settings, errors = validate_settings(data)
         if errors:
             self._send_json(400, {"error": "; ".join(errors)})
             return
+        self._save_settings_and_respond(settings)
 
-        settings = {
-            "sponsor_enabled": sponsor_enabled,
-            "ad_tag": ad_tag,
-            "tls_domain": tls_domain,
-            "web_enabled": web_enabled,
-            "web_fqdn": web_fqdn,
+    def _api_settings_export(self):
+        if not self._require_auth():
+            return
+        eff = effective_settings()
+        payload = {
+            "app": "meowstable-panel-settings",
+            "version": 1,
+            # Panel settings ONLY. The core USER_SECRET is deliberately
+            # not part of this export (it is an env var, not a panel
+            # setting) — the file still carries the ad_tag, so the UI
+            # warns the operator to keep it private.
+            "settings": {
+                "sponsor_enabled": bool(eff["sponsor_enabled"]),
+                "ad_tag": eff["ad_tag"],
+                "tls_domain": eff["tls_domain"],
+                "web_enabled": bool(eff["web_enabled"]),
+                "web_fqdn": eff["web_fqdn"],
+                "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
+            },
         }
-        pending_path, _ = settings_paths()
-        tmp_path = pending_path + ".tmp"
+        body = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        self._send(200, body, "application/json; charset=utf-8", [
+            ("Content-Disposition",
+             'attachment; filename="panel-settings-export.json"'),
+            ("Cache-Control", "no-store"),
+        ])
+
+    def _api_settings_import(self):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        candidate = data.get("settings")
+        if not isinstance(candidate, dict):
+            candidate = data
+        settings, errors = validate_settings(candidate)
+        if errors:
+            self._send_json(400, {"error": "; ".join(errors)})
+            return
+        self._save_settings_and_respond(settings)
+
+    def _save_settings_and_respond(self, settings):
         try:
-            with open(tmp_path, "w", encoding="utf-8") as fh:
-                json.dump(settings, fh, indent=2, sort_keys=True)
-                fh.write("\n")
-            os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, pending_path)
+            persist_settings(settings)
         except OSError as exc:
             self._send_json(500, {"error": "could not save settings: %s" % exc})
             return
-        self._send_json(200, {"ok": True, "restart_required": True,
-                              "settings": settings})
+        # Hot-apply attempt: entrypoint.sh regenerates telemt.toml only
+        # at container start, but Telemt also watches/reloads its
+        # config; a successful Control API reload clears the restart
+        # banner. Any failure keeps the restart-required contract.
+        if telemt_api_reload():
+            self._send_json(200, {"ok": True, "restart_required": False,
+                                  "applied_via": "reload",
+                                  "settings": settings})
+        else:
+            self._send_json(200, {"ok": True, "restart_required": True,
+                                  "applied_via": None,
+                                  "settings": settings})
 
     # -- panel UI ---------------------------------------------------------------
     def _serve_panel(self):
@@ -554,6 +805,15 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if path == "/panel/api/settings" and self.command == "POST":
             self._api_settings_post()
+            return
+        if path == "/panel/api/settings/export" and self.command == "GET":
+            self._api_settings_export()
+            return
+        if path == "/panel/api/settings/import" and self.command == "POST":
+            self._api_settings_import()
+            return
+        if path == "/panel/api/version" and self.command == "GET":
+            self._api_version()
             return
         if path.startswith("/panel/api/") or path.startswith("/panel"):
             self._send_json(404, {"error": "not found"})

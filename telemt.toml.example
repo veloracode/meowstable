@@ -40,6 +40,19 @@ public_port = 44321
 port = 3128
 listen_addr_ipv4 = "0.0.0.0"
 
+[server.api]
+# Telemt Control API (REST under /v1/: stats, users, system reload).
+# entrypoint.sh always binds it to LOOPBACK ONLY with a loopback
+# whitelist: it can reload the engine, so it must never be reachable
+# from the network. panel.py polls it for the dashboard's real numbers
+# (connections, per-user octets, engine uptime) and hot-applies saved
+# settings via POST /v1/system/reload. Keys verified against the
+# Telemt 3.5.17 API reference (docs/Architecture/API/API.md):
+# enabled (bool), listen ("IP:PORT"), whitelist (CIDR list).
+enabled = true
+listen = "127.0.0.1:9277"
+whitelist = ["127.0.0.1/32", "::1/128"]
+
 [censorship]
 # FakeTLS fronting (SNI) domain. It is baked into every "ee" link:
 # changing it INVALIDATES all previously distributed ee links — re-issue
@@ -47,6 +60,13 @@ listen_addr_ipv4 = "0.0.0.0"
 # docs/SETUP.md). The kit default is www.microsoft.com, deliberately not
 # www.cloudflare.com (throttled on all major Iranian ISPs, Nov 2026).
 tls_domain = "www.microsoft.com"
+# Optional softener for SNI rotation (default "drop"): with "mask", a
+# client still holding an OLD ee link after tls_domain changed is masked
+# to the real site instead of dropped. entrypoint.sh writes this line
+# only when UNKNOWN_SNI_MASK=true (the panel's «کمک به لینک‌های قدیمی»
+# toggle). Whether an old client then fully connects is an operator
+# phone test — keep the landing re-issue flow as the primary path.
+# unknown_sni_action = "mask"
 
 [access.users]
 # User name -> MTProxy secret (exactly 32 hex chars). One user is enough

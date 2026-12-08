@@ -132,6 +132,12 @@ def render(state):
         lines.append("")
         lines.append(f"`{links['dd']}`")
         lines.append("")
+        lines.append(
+            "Note: the ee (FakeTLS) link needs an up-to-date Telegram "
+            "app (Desktop 6.7.2+, Android 12.6.4+). If it does not "
+            "connect, update Telegram to the latest version first."
+        )
+        lines.append("")
     if "web" in links:
         lines.append("**Telegram Desktop (WEB type):**")
         lines.append("")

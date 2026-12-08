@@ -97,6 +97,70 @@ Source: `docs/Config_params/CONFIG_PARAMS.en.md`, `docs/WEB/WEB_PROXY.en.md`,
 - `bash tests/run_all.sh` → ALL TESTS PASS after the fixes
   (new suite: `tests/test_panel.py`).
 
+## Round 6 (2026-12-08, staged in meowstable-v2-staging)
+Implemented from `research_notes/meowstable-round6-20261208/report.md`:
+- **Guide (user-requested):** the panel Help screen now carries the
+  full Persian operator guide (`guide-fa.md`) as native HTML sections:
+  dashboard numbers, the three links, sponsor end-to-end, SNI rotation
+  + re-issue, WEB on/off, dead-proxy steps, security notes — including
+  the two new facts (ee links need a current Telegram; Telegram calls
+  never work over MTProxy). The same update-Telegram note was added to
+  the landing gist under the ee link (A6).
+- **A1 Control API stats:** entrypoint.sh now always generates a
+  `[server.api]` block bound to loopback (`127.0.0.1:$TELEMT_API_PORT`,
+  default 9277, whitelist loopback only). Keys verified against
+  Telemt's own 3.5.17 docs: `[server.api] enabled / listen /
+  whitelist`; the API answers in an `{"ok", "data"}` envelope;
+  SummaryData = `uptime_seconds` (f64), `connections_total`,
+  `connections_bad_total`, `configured_users`; per-user rows carry
+  `username`, `current_connections`, `total_octets`,
+  `active_unique_ips`. (Note: upstream's default is enabled on
+  0.0.0.0:9091 — before this round the kit never pinned it down.)
+  panel.py `/panel/api/status` polls the API and reports
+  `stats_source: "api"` with real numbers; on any failure it falls
+  back to the TCP probe with `stats_source: "probe"` and null stats,
+  and the dashboard labels the two cases in words.
+- **A3 hot-apply:** after a settings save (or import), panel.py tries
+  `POST /v1/system/reload`; success → `applied_via: "reload"` and the
+  restart banner clears. Any failure keeps the restart-required
+  contract. Caveat (operator must confirm on a real deployment, per
+  the report's own risk note): which config fields a generation reload
+  actually republishes is version-specific, and panel-settings.json
+  itself is still consumed by entrypoint.sh at boot — treat the first
+  production save as a verification, not a guarantee.
+- **A4 unknown_sni_mask:** new panel setting (default off) →
+  panel-settings.json → entrypoint patch A emits `UNKNOWN_SNI_MASK` →
+  config writes `unknown_sni_action = "mask"` under `[censorship]`
+  only when on (verified key/values in CONFIG_PARAMS: "drop" default,
+  "mask"/"accept"/"reject_handshake"). Whether an old ee client fully
+  connects under mask remains an operator phone test.
+- **A8 export/import:** `GET /panel/api/settings/export` (login-gated
+  JSON download, `no-store`; contains panel settings only — never the
+  core USER_SECRET) and `POST /panel/api/settings/import` sharing the
+  exact save validation + persistence + reload attempt.
+- **A9 version badge:** `GET /panel/api/version` (login-gated) fetches
+  the latest Telemt release tag from the GitHub API server-side
+  (4 s timeout, any failure → `"unknown"`); the dashboard badge checks
+  only on button click — no background polling.
+- **A7 docs:** SETUP.md §1 now states the Railway Free $5/mo credit
+  (2026-12-04 changelog), the idle-sleep behaviour, and marks
+  TCP-proxy wake-on-connect as unverified.
+
+### Considered and deferred (round 6)
+- **A2 per-user secrets in the panel — DEFERRED.** Largest item in
+  the report; the API's rotate-secret endpoint is documented as
+  returning 404 in the current runtime (UNVERIFIED), so rotation
+  would have to be replace-secret + re-issue with honest labelling;
+  and surfacing every user's secret in the UI widens the panel's
+  exposure for a kit whose design point is one shared secret. Revisit
+  when a deployment actually needs per-person links/limits.
+- **A5 WEB base_path — DEFERRED.** Changing `base_path` invalidates
+  existing WEB links (capabilities are path-bound — the same re-issue
+  cost as an SNI rotation) and needs an end-to-end retest of the
+  Worker + panel relay path preservation before it can ship safely.
+  The current root-path WEB lane works; scanner-noise reduction alone
+  does not pay for a link-breaking change yet.
+
 ## Build progress
 - [x] Research Telemt 3.5.17 schema + release assets
 - [x] Core files (Dockerfile, entrypoint.sh, panel.py, telemt.toml.example, railway.toml)

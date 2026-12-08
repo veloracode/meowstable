@@ -8,6 +8,12 @@
 #   AD_TAG           32 hex chars from @MTProxybot (optional).
 #   SPONSOR_ENABLED  "true" requires AD_TAG and enables use_middle_proxy.
 #   TLS_DOMAIN       FakeTLS SNI domain (default: www.microsoft.com).
+#   UNKNOWN_SNI_MASK "true" writes unknown_sni_action = "mask" so clients
+#                    still holding an OLD ee link after an SNI rotation are
+#                    masked instead of dropped (default: off).
+#   TELEMT_API_PORT  Loopback port for Telemt's Control API ([server.api],
+#                    default 9277). panel.py polls it for real stats and
+#                    hot-applies settings; it is never exposed publicly.
 #   PUBLIC_HOST      Public host/IP clients connect to (for printed links
 #                    and [general.links]). On Railway: the TCP proxy domain.
 #   PUBLIC_PORT      Public port clients connect to. On Railway: the TCP
@@ -119,6 +125,8 @@ if isinstance(s.get("web_enabled"), bool):
     emit("WEB_ENABLED", "true" if s["web_enabled"] else "false")
 if isinstance(s.get("web_fqdn"), str):
     emit("WEB_FQDN", s["web_fqdn"])
+if isinstance(s.get("unknown_sni_mask"), bool):
+    emit("UNKNOWN_SNI_MASK", "true" if s["unknown_sni_mask"] else "false")
 PYEOF
 )"
     mv "$PANEL_SETTINGS_FILE" "$PANEL_SETTINGS_FILE.applied"
@@ -175,6 +183,9 @@ PUBLIC_PORT="${PUBLIC_PORT:-}"
 if [ -n "$PUBLIC_PORT" ]; then
     check_port PUBLIC_PORT "$PUBLIC_PORT"
 fi
+TELEMT_API_PORT="${TELEMT_API_PORT:-9277}"
+check_port TELEMT_API_PORT "$TELEMT_API_PORT"
+UNKNOWN_SNI_MASK="${UNKNOWN_SNI_MASK:-false}"
 
 # --- WEB lane --------------------------------------------------------------
 WEB_ENABLED="${WEB_ENABLED:-false}"
@@ -243,8 +254,18 @@ EOF
 port = $MTPROXY_PORT
 listen_addr_ipv4 = "0.0.0.0"
 
+[server.api]
+enabled = true
+listen = "127.0.0.1:$TELEMT_API_PORT"
+whitelist = ["127.0.0.1/32", "::1/128"]
+
 [censorship]
 tls_domain = "$TLS_DOMAIN"
+EOF
+    if is_true "$UNKNOWN_SNI_MASK"; then
+        printf 'unknown_sni_action = "mask"\n'
+    fi
+    cat <<EOF
 
 [access.users]
 user = "$USER_SECRET"
@@ -314,6 +335,7 @@ if [ -n "$PANEL_PORT" ]; then
     RAILWAY_TCP_PROXY_PORT="${RAILWAY_TCP_PROXY_PORT:-}" \
     TLS_DOMAIN="$TLS_DOMAIN" AD_TAG="$AD_TAG" SPONSOR_ENABLED="$SPONSOR_ENABLED" \
     MTPROXY_PORT="$MTPROXY_PORT" DATA_DIR="$DATA_DIR" \
+    TELEMT_API_PORT="$TELEMT_API_PORT" UNKNOWN_SNI_MASK="$UNKNOWN_SNI_MASK" \
     PANEL_PASSWORD="${PANEL_PASSWORD:-}" PANEL_SETTINGS_FILE="$PANEL_SETTINGS_FILE" \
     TELEMT_VERSION="$TELEMT_VERSION" \
     python3 /app/panel.py &

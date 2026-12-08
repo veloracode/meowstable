@@ -172,6 +172,23 @@
       <div class="card"><div class="k">نقطه اتصال عمومی (نیتیو)</div><div class="v mono" dir="ltr" style="text-align:right;font-size:14.5px" id="st-endpoint">—</div><div class="s">آدرس و پورتی که کاربرها وصل می‌شوند</div></div>
       <div class="card"><div class="k">لاین WEB</div><div class="v" id="st-web">—</div><div class="s mono" dir="ltr" style="text-align:right" id="st-web-sub">—</div></div>
     </div>
+    <div class="grid" style="grid-template-columns:repeat(2,1fr)">
+      <div class="card"><div class="k">اتصال‌های فعال</div><div class="v" id="st-active">—</div><div class="s">همین لحظه روی موتور</div></div>
+      <div class="card"><div class="k">مجموع اتصال‌ها</div><div class="v" id="st-conns">—</div><div class="s" id="st-conns-sub">از شروع موتور</div></div>
+      <div class="card"><div class="k">ترافیک کل</div><div class="v" id="st-traffic">—</div><div class="s">مجموع مصرف همه کاربرها</div></div>
+      <div class="card"><div class="k">کاربرهای تعریف‌شده</div><div class="v" id="st-users">—</div><div class="s">در کانفیگ موتور</div></div>
+    </div>
+    <p class="hint" id="stats-source"></p>
+    <div class="card" id="users-card" hidden>
+      <div class="sec-title" style="margin-top:0">مصرف هر کاربر</div>
+      <div id="users-list"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="rowline" style="margin:0">
+        <div><div class="t">نسخه Telemt</div><div class="d">نسخه نصب‌شده: <span class="mono" id="ver-current">—</span> · <span id="ver-result">برای دیدن نسخه تازه، دکمه بررسی را بزنید.</span></div></div>
+        <button class="btn" id="ver-check" type="button">بررسی نسخه جدید</button>
+      </div>
+    </div>
     <div class="actions" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">
       <button class="btn primary" id="goto-links">مشاهده لینک‌ها</button>
       <button class="btn" id="refresh-btn">به‌روزرسانی وضعیت</button>
@@ -202,6 +219,11 @@
       <div class="warnbox">هشدار: عوض کردن SNI، دامنه را داخل سکرت لینک‌های <b>ee</b> عوض می‌کند و همه لینک‌های ee قبلی از کار می‌افتند (لینک‌های dd و WEB سالم می‌مانند). بعد از چرخش، لندینگ را به‌روز کنید تا لینک تازه به دست کاربرها برسد. معیار انتخاب دامنه در docs/SETUP.md بخش ۷ آمده است.</div>
 
       <div class="rowline">
+        <div><div class="t">کمک به لینک‌های قدیمی (ماسک SNI ناشناخته)</div><div class="d">بعد از چرخش SNI، کاربری که هنوز لینک ee قدیمی را دارد به‌جای ردشدن ماسک می‌شود و شانس وصل‌شدنش بیشتر می‌شود (<span class="mono" dir="ltr">unknown_sni_action = "mask"</span>). پیش‌فرض خاموش است؛ مسیر اصلی نجات همچنان لینک تازه از صفحه لندینگ است.</div></div>
+        <label class="switch"><input type="checkbox" id="set-snimask"><span class="track"></span></label>
+      </div>
+
+      <div class="rowline">
         <div><div class="t">لاین WEB</div><div class="d">پروکسی وب تلگرام روی هاست‌نیم جدا (Cloudflare Worker)</div></div>
         <label class="switch"><input type="checkbox" id="set-web"><span class="track"></span></label>
       </div>
@@ -211,28 +233,134 @@
 
       <div class="err" id="settings-error"></div>
       <div class="banner ok" id="settings-saved" style="display:none">ذخیره شد. برای اعمال روی موتور، سرویس را ری‌استارت کنید.</div>
+      <div class="banner ok" id="settings-applied" style="display:none">ذخیره شد و با بازخوانی داغ (reload) روی موتور اعمال شد؛ ری‌استارت لازم نیست.</div>
       <div style="margin-top:14px;display:flex;gap:10px">
         <button type="submit" class="btn primary" id="settings-save">ذخیره تنظیمات</button>
       </div>
-      <p class="hint" style="margin-top:10px">ذخیره در این پنل فقط فایل تنظیمات را می‌نویسد؛ موتور هنگام شروع بعدی سرویس آن را می‌خواند. این رفتار عمدی است تا هیچ تغییری بدون ری‌استارتِ قابل مشاهده اعمال نشود.</p>
+      <p class="hint" style="margin-top:10px">ذخیره، اول فایل تنظیمات را می‌نویسد و بعد از API موتور می‌خواهد کانفیگ را داغ بازخوانی کند (reload). اگر API در دسترس نباشد یا بازخوانی شکست بخورد، تغییر هنگام شروع بعدی سرویس اعمال می‌شود و بنر بالای صفحه ری‌استارت را یادآوری می‌کند.</p>
     </form>
+
+    <div class="card" style="margin-top:16px">
+      <div class="sec-title" style="margin-top:0">پشتیبان تنظیمات (خروجی / ورودی)</div>
+      <p class="hint">خروجی، تنظیمات فعلی پنل را در یک فایل JSON می‌دهد تا موقع بازسازی سرویس، همان تنظیمات را برگردانید. این فایل شامل سکرت اصلی پروکسی (USER_SECRET) نیست؛ اما تگ تبلیغاتی داخلش هست، پس فایل را مثل رمز نگه دارید و عمومی پخش نکنید. واردکردن دقیقاً همان اعتبارسنجیِ ذخیره را دارد و بعد از آن مثل ذخیره معمولی رفتار می‌کند.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" id="export-btn" type="button">دریافت خروجی تنظیمات</button>
+        <button class="btn" id="import-btn" type="button">واردکردن تنظیمات از فایل</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+      <div class="err" id="import-error"></div>
+      <div class="banner ok" id="import-saved" style="display:none">تنظیمات از فایل وارد و ذخیره شد.</div>
+    </div>
   </section>
 
   <!-- ========== HELP ========== -->
   <section id="screen-help" hidden>
     <div class="card help" style="margin-top:14px">
-      <div class="sec-title" style="margin-top:0">راهنمای سریع — متن کامل در docs/SETUP.md</div>
-      <p><b>اسپانسر (بخش ۶):</b> اشتباه رایج این است که فقط تگ را وارد کنید؛ تگ به‌تنهایی هیچ چنلی را پروموت نمی‌کند.</p>
+      <div class="sec-title" style="margin-top:0">راهنمای کار با پنل MeowStable</div>
+      <p>این راهنما برای کسی است که این پروکسی را اداره می‌کند. لازم نیست متخصص باشید؛ هر بخش را قدم‌به‌قدم انجام دهید.</p>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۱) عددها و وضعیت‌های روی داشبورد چه معنی‌ای دارند؟</div>
       <ol>
-        <li>در <span class="mono">@MTProxybot</span> دستور <span class="mono" dir="ltr">/newproxy</span> و بعد آدرس <span class="mono" dir="ltr">host:port</span> دقیقاً همان‌طور که کاربرها وصل می‌شوند.</li>
-        <li>سکرت ساده ۳۲ کاراکتری را بفرستید — نه سکرت <span class="mono">ee…</span> لینک.</li>
-        <li>تگ را در همین پنل (تنظیمات) وارد و اسپانسر را روشن کنید، بعد سرویس را ری‌استارت کنید.</li>
-        <li>در بات: <span class="mono" dir="ltr">/myproxies</span> ← انتخاب پروکسی ← <b>Set promotion</b> ← ارسال چنل عمومی (<span class="mono" dir="ltr">@channel</span>).</li>
-        <li>حدود یک ساعت صبر کنید و با اکانتی که عضو چنل نیست و با لینک نیتیو تست کنید؛ به عضوهای چنل، اسپانسر نمایش داده نمی‌شود.</li>
+        <li><b>وضعیت موتور (روشن / خاموش):</b> یعنی قلب پروکسی (برنامه‌ی Telemt) در حال کار است یا نه. اگر «خاموش» دیدید، یعنی هیچ‌کس نمی‌تواند وصل شود؛ به بخش ۶ بروید.</li>
+        <li><b>زمان روشن‌بودن (آپتایم):</b> از آخرین باری که سرویس روشن شده چقدر گذشته است. اگر این عدد ناگهان کوچک شد، یعنی سرویس تازه ری‌استارت شده است (مثلاً بعد از ذخیره‌ی تنظیمات).</li>
+        <li><b>وضعیت اسپانسر (فعال / غیرفعال):</b> نشان می‌دهد نمایش کانال اسپانسر روشن است یا نه. فعال‌بودن در پنل به‌تنهایی کافی نیست؛ برای نمایش واقعی باید بخش ۳ را کامل انجام داده باشید.</li>
+        <li><b>SNI فعلی:</b> اسم سایتی که پروکسی خودش را جای آن جا می‌زند (مثلاً یک سایت معروف). این اسم داخل لینک‌های ee قفل شده است؛ عوض‌کردنش یعنی لینک‌های ee قبلی از کار می‌افتند (بخش ۴).</li>
+        <li><b>وضعیت WEB:</b> روشن یا خاموش بودن مسیر دوم اتصال (لینک وب‌پروکسی). وقتی اینترنت‌ها مسیر اصلی را می‌بندند، این مسیر نجات است.</li>
       </ol>
-      <p><b>چرخش SNI (بخش ۷):</b> اگر لینک‌های ee روی یک اینترنت مردند ولی dd کار می‌کند، یعنی SNI بلاک شده است: دامنه تازه را از تنظیمات عوض کنید، ری‌استارت کنید، لندینگ را به‌روز کنید.</p>
-      <p><b>بازسازی (بخش ۸):</b> اگر هاست سرویس را کشت، گیست لندینگ تنها آدرس ثابت کاربرهاست: روی هاست تازه با همان USER_SECRET بالا بیایید، فقط آدرس/پورت عمومی را در لندینگ عوض کنید و ثبت بات را تکرار کنید.</p>
-      <p><b>هشدار ریسک:</b> قوانین Railway اجرای پروکسی را ممنوع کرده است؛ روی اکانتی که از دست دادنش برایتان مهم است این سرویس را اجرا نکنید.</p>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۲) سه لینک داریم؛ هرکدام را به چه کسی بدهم؟</div>
+      <ol>
+        <li><b>لینک ee (اصلی):</b> برای بیشتر کاربرها همین را بدهید. روی تلگرام موبایل و دسکتاپ کار می‌کند و شبیه یک سایت واقعی (HTTPS) دیده می‌شود.</li>
+        <li><b>لینک dd (ساده):</b> نسخه‌ی ساده‌تر و قدیمی‌تر است. وقتی لینک ee روی یک اینترنت خاص وصل نشد، این را هم امتحان کنید.</li>
+        <li><b>لینک WEB (وب‌پروکسی):</b> برای وقتی است که هر دو لینک بالا بسته شده‌اند، یا برای تلگرام دسکتاپ روی شبکه‌هایی که مسیر اصلی را می‌بندند.</li>
+      </ol>
+      <p>چند نکته‌ی مهم برای کاربرها:</p>
+      <ol>
+        <li><b>تلگرامشان باید به‌روز باشد.</b> لینک‌های ee با نسخه‌های قدیمی تلگرام درست کار نمی‌کنند. به کاربر بگویید تلگرام را از منبع رسمی به آخرین نسخه به‌روز کند.</li>
+        <li><b>تماس صوتی و تصویری تلگرام از هیچ پروکسی MTProtoای رد نمی‌شود</b> — این محدودیت خود تلگرام است، خرابی پروکسی شما نیست. برای تماس باید پروکسی را خاموش کنند یا از راه دیگری استفاده کنند.</li>
+        <li>لینک‌ها را فقط از همین پنل یا از صفحه‌ی ثابت (لندینگ) بردارید؛ لینک درست همیشه همان‌جا به‌روز می‌شود.</li>
+      </ol>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۳) فعال‌کردن کانال اسپانسر (قدم‌به‌قدم)</div>
+      <p>اسپانسر یعنی وقتی کاربر با پروکسی شما وصل می‌شود، کانال شما بالای لیست چت‌هایش سنجاق می‌شود. انجامش دو طرف دارد: ربات تلگرام و پنل. هر دو را کامل انجام دهید.</p>
+      <p><b>قدم اول — ثبت پروکسی در ربات:</b></p>
+      <ol>
+        <li>در تلگرام به ربات <span class="mono" dir="ltr">@MTProxybot</span> بروید و دستور <span class="mono" dir="ltr">/newproxy</span> را بفرستید.</li>
+        <li>ربات آدرس پروکسی را می‌خواهد. <b>دقیقاً همان آدرس و پورتی را بفرستید که در لینک‌های شما هست</b> (به شکل <span class="mono" dir="ltr">host:port</span>). اگر آدرس اشتباه بدهید، اسپانسر هرگز نمایش داده نمی‌شود.</li>
+        <li>ربات «سکرت» را می‌خواهد. <b>سکرت ساده‌ی ۳۲ حرفی</b> را بفرستید — همان سکرت خام کاربر، <b>نه</b> لینک ee و نه سکرتی که اولش <span class="mono">ee</span> دارد.</li>
+        <li>ربات یک <b>تگ (ad tag)</b> به شما می‌دهد: یک رشته‌ی ۳۲ حرفی. آن را نگه دارید. ⚠️ ربات خودش یک لینک هم می‌سازد؛ <b>آن لینک کار نمی‌کند، از آن استفاده نکنید.</b> لینک‌های درست فقط لینک‌های پنل شما هستند.</li>
+      </ol>
+      <p><b>قدم دوم — واردکردن تگ در پنل:</b></p>
+      <ol>
+        <li>در پنل، بخش تنظیمات اسپانسر را باز کنید، تگ را وارد کنید و اسپانسر را <b>فعال</b> کنید و ذخیره بزنید.</li>
+        <li>سرویس را <b>یک بار ری‌استارت</b> کنید (از پنل Railway: سرویس → Restart). بدون ری‌استارت، تگ اعمال نمی‌شود.</li>
+      </ol>
+      <p><b>قدم سوم — وصل‌کردن کانال (خیلی‌ها همین‌جا را جا می‌اندازند):</b></p>
+      <ol>
+        <li>دوباره به <span class="mono" dir="ltr">@MTProxybot</span> بروید و دستور <span class="mono" dir="ltr">/myproxies</span> را بفرستید.</li>
+        <li>پروکسی خودتان را انتخاب کنید و دکمه‌ی <b>Set promotion</b> را بزنید.</li>
+        <li><b>لینک عمومی</b> کانالتان را بفرستید (مثل <span class="mono" dir="ltr">https://t.me/YourChannel</span>). کانال خصوصی قبول نمی‌شود.</li>
+      </ol>
+      <p><b>قدم چهارم — صبر و تست درست:</b></p>
+      <ol>
+        <li>حدود <b>یک ساعت</b> صبر کنید تا تلگرام تنظیم را اعمال کند.</li>
+        <li>تست را با حسابی انجام دهید که <b>عضو کانال شما نیست</b>. اسپانسر برای کسی که از قبل عضو کانال است نمایش داده نمی‌شود — این خرابی نیست!</li>
+        <li>کافی است با آن حساب یک بار از پروکسی وصل شوید؛ لازم نیست لینک را حذف و دوباره اضافه کنید.</li>
+      </ol>
+      <p>اگر بعد از یک ساعت و با حساب غیرعضو هنوز اسپانسر دیده نشد، این سه مورد را چک کنید: آدرس ثبت‌شده در ربات دقیقاً همان آدرس لینک‌ها باشد؛ سکرتی که به ربات دادید سکرت ساده باشد نه ee؛ و بعد از واردکردن تگ حتماً ری‌استارت کرده باشید. نمایش اسپانسر روی لینک WEB قابل‌اعتماد نیست؛ مسیر مطمئن نمایش، لینک‌های معمولی (ee و dd) هستند.</p>
+      <p>نکته: پنل نمی‌تواند از داخل خودش ثابت کند اسپانسر واقعاً نمایش داده می‌شود؛ تنها راه مطمئن همان تست با حساب غیرعضو است.</p>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۴) عوض‌کردن SNI و لینک‌های قدیمی</div>
+      <p><b>چرا گاهی باید SNI را عوض کرد؟</b> چون فیلترینگ گاهی اسم فعلی را می‌بندد و پروکسی برای همه قطع می‌شود. عوض‌کردن SNI یعنی پروکسی خودش را جای یک سایت دیگر جا بزند.</p>
+      <p><b>اما یک هزینه دارد:</b> اسم SNI داخل لینک ee قفل شده است. به محض عوض‌کردن SNI، <b>همه‌ی لینک‌های ee قبلی از کار می‌افتند</b> و کاربرها خطای «Unknown TLS SNI» می‌بینند. لینک‌های dd و WEB به SNI ربطی ندارند و سالم می‌مانند.</p>
+      <p><b>روش درست انجامش:</b></p>
+      <ol>
+        <li>در پنل، SNI جدید را وارد و ذخیره کنید و سرویس را ری‌استارت کنید.</li>
+        <li>پنل لینک‌های تازه را با SNI جدید می‌سازد.</li>
+        <li>لینک‌های تازه <b>خودشان به صفحه‌ی ثابت (لندینگ)</b> می‌روند — همان صفحه‌ای که لینکش را از اول به کاربرها داده‌اید. کاربر کافی است همان صفحه را باز کند و لینک تازه را بردارد؛ لازم نیست به تک‌تک افراد پیام بدهید.</li>
+        <li>به همین دلیل: <b>از روز اول فقط لینک صفحه‌ی ثابت را پخش کنید، نه خود لینک پروکسی را.</b> آن‌وقت عوض‌کردن SNI برای کاربرها فقط «بازکردن همان صفحه و برداشتن لینک جدید» است.</li>
+      </ol>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۵) مسیر WEB را روشن و خاموش کنم؟</div>
+      <ol>
+        <li>مسیر WEB یک راه دوم برای رسیدن به پروکسی است، از یک دامنه‌ی جدا. وقتی مسیر اصلی روی بعضی اینترنت‌ها بسته می‌شود، این مسیر شانس اتصال را بالا می‌برد.</li>
+        <li>در پنل از بخش تنظیمات می‌توانید آن را روشن یا خاموش کنید؛ بعد از تغییر، سرویس را ری‌استارت کنید.</li>
+        <li>خاموش‌کردنش پروکسی اصلی (ee و dd) را قطع نمی‌کند؛ فقط لینک وب‌پروکسی از کار می‌افتد.</li>
+        <li>پیشنهاد: روشن نگهش دارید؛ بودنش ضرری ندارد و روز مبادا به کار می‌آید.</li>
+      </ol>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۶) پروکسی از کار افتاد؛ چه کار کنم؟</div>
+      <p>به همین ترتیب جلو بروید و بعد از هر قدم دوباره تست کنید:</p>
+      <ol>
+        <li><b>صفحه‌ی ثابت (لندینگ) را باز کنید.</b> آن صفحه خودش وضعیت پروکسی را نشان می‌دهد و همیشه تازه‌ترین لینک‌ها را دارد. اول مطمئن شوید لینکی که تست می‌کنید لینک فعلی است، نه یک لینک قدیمی ذخیره‌شده.</li>
+        <li><b>با یک اینترنت دیگر هم تست کنید</b> (مثلاً یک بار با وای‌فای و یک بار با اینترنت موبایل). گاهی مشکل فقط از یک اپراتور است، نه از پروکسی شما.</li>
+        <li><b>تلگرامتان به‌روز باشد</b> و یک بار تلگرام را کامل ببندید و باز کنید.</li>
+        <li><b>داشبورد پنل را چک کنید:</b> اگر وضعیت موتور «خاموش» بود یا آپتایم خیلی تازه بود، سرویس مشکل دارد.</li>
+        <li><b>سرویس را ری‌استارت کنید:</b> در Railway وارد سرویس شوید و Restart بزنید. چند دقیقه صبر کنید و دوباره تست کنید. خیلی از قطعی‌ها با همین قدم حل می‌شود.</li>
+        <li>اگر بعد از ری‌استارت هم وصل نشد، احتمالاً آدرس یا پورت پروکسی عوض شده یا سرویس از طرف میزبان متوقف شده است. در این حالت باید سرویس را طبق <b>راهنمای بازسازی (Runbook)</b> در فایل <span class="mono" dir="ltr">docs/SETUP.md</span> پروژه از نو بسازید و بعد صفحه‌ی ثابت را با لینک‌های جدید به‌روز کنید — برای همین است که همیشه فقط لینک صفحه‌ی ثابت را پخش می‌کنیم: بعد از بازسازی هم کاربرها از همان صفحه لینک تازه را برمی‌دارند.</li>
+      </ol>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۷) نکات امنیتی (حتماً بخوانید)</div>
+      <ol>
+        <li><b>رمز پنل را به هیچ‌کس ندهید.</b> هرکس رمز پنل را داشته باشد، کنترل کامل پروکسی را دارد. اگر شک کردید لو رفته است، همان روز عوضش کنید.</li>
+        <li><b>سکرت پروکسی را عمومی پخش نکنید.</b> سکرت مثل کلید خانه است: هرکس آن را داشته باشد می‌تواند با پروکسی شما وصل شود. لینک‌ها را فقط به آدم‌های خودتان بدهید و برای گرفتن لینک، صفحه‌ی ثابت را معرفی کنید.</li>
+        <li>سکرت را فقط برای ربات رسمی <span class="mono" dir="ltr">@MTProxybot</span> می‌فرستید، آن هم فقط وقتی خودتان دارید اسپانسر را راه می‌اندازید. هیچ ربات یا آدم دیگری نباید سکرت را از شما بخواهد.</li>
+        <li>اگر لینکی دست آدم‌های غریبه افتاد و خواستید ببندیدش، راهش ساختن سکرت تازه و پخش لینک جدید از صفحه‌ی ثابت است؛ لینک قدیمی با سکرت قبلی کار می‌کند تا وقتی سکرت عوض شود.</li>
+      </ol>
     </div>
   </section>
 
@@ -312,6 +440,13 @@ $("goto-links").addEventListener("click", ()=>gotoScreen("links"));
 $("refresh-btn").addEventListener("click", refreshAll);
 
 const faNum = (n)=> Number(n).toLocaleString("fa-IR");
+function fmtBytes(n){
+  if (n === null || n === undefined) return "—";
+  const units = ["بایت","کیلوبایت","مگابایت","گیگابایت","ترابایت"];
+  let v = Number(n), i = 0;
+  while (v >= 1024 && i < units.length-1){ v /= 1024; i++; }
+  return faNum(Math.round(v*10)/10) + " " + units[i];
+}
 function fmtUptime(sec){
   const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60);
   if (d) return faNum(d) + " روز و " + faNum(h) + " ساعت";
@@ -330,6 +465,8 @@ async function refreshAll(){
     es.textContent = st.engine_up ? "سالم و فعال" : "پاسخی از موتور نیست";
     es.className = "s " + (st.engine_up ? "ok" : "er");
     $("st-uptime").textContent = fmtUptime(st.uptime_seconds);
+    $("ver-current").textContent = st.telemt_version;
+    renderStats(st);
     $("st-sponsor").textContent = st.sponsor_enabled ? "روشن" : "خاموش";
     const ss = $("st-sponsor-sub");
     ss.textContent = st.sponsor_enabled ? (st.ad_tag_set ? "تگ ست شده است" : "تگ وارد نشده!") : "بدون پروموشن";
@@ -381,6 +518,56 @@ function showQR(text, label){
 }
 $("qr-close").addEventListener("click", ()=>$("qr-dialog").close());
 
+function renderStats(st){
+  const src = $("stats-source");
+  if (st.stats_source === "api"){
+    src.textContent = "عددهای زنده مستقیم از API موتور (Telemt) خوانده شده‌اند.";
+    $("st-active").textContent = st.active_connections === null ? "—" : faNum(st.active_connections);
+    $("st-conns").textContent = st.connections_total === null ? "—" : faNum(st.connections_total);
+    $("st-conns-sub").textContent = st.connections_bad_total === null ? "از شروع موتور" :
+      ("اتصال ناموفق: " + faNum(st.connections_bad_total));
+    $("st-traffic").textContent = fmtBytes(st.total_octets);
+    $("st-users").textContent = st.configured_users === null ? "—" : faNum(st.configured_users);
+    const card = $("users-card"), list = $("users-list");
+    if (st.users && st.users.length){
+      card.hidden = false;
+      list.innerHTML = "";
+      for (const u of st.users){
+        const row = document.createElement("div");
+        row.className = "rowline";
+        const left = document.createElement("div");
+        const t = document.createElement("div"); t.className = "t mono"; t.dir = "ltr"; t.style.textAlign = "right"; t.textContent = u.username;
+        const d = document.createElement("div"); d.className = "d";
+        d.textContent = "اتصال فعال: " + faNum(u.current_connections ?? 0) + " · IP یکتا: " + faNum(u.active_unique_ips ?? 0);
+        left.append(t, d);
+        const right = document.createElement("div"); right.className = "v"; right.style.fontSize = "16px";
+        right.textContent = fmtBytes(u.total_octets ?? 0);
+        row.append(left, right);
+        list.appendChild(row);
+      }
+    } else { card.hidden = true; }
+  } else {
+    src.textContent = "API موتور در دسترس نیست؛ وضعیت فقط با پروب ساده سنجیده شده و عددهای زنده (اتصال، ترافیک، کاربر) در دسترس نیستند.";
+    $("st-active").textContent = "—";
+    $("st-conns").textContent = "—";
+    $("st-traffic").textContent = "—";
+    $("st-users").textContent = "—";
+    $("users-card").hidden = true;
+  }
+}
+
+$("ver-check").addEventListener("click", async ()=>{
+  const out = $("ver-result");
+  out.textContent = "در حال بررسی…";
+  try {
+    const v = await api("/panel/api/version");
+    $("ver-current").textContent = v.current;
+    if (v.latest === "unknown") out.textContent = "بررسی نسخه ممکن نشد (دسترسی به گیت‌هاب نیست). نسخه نصب‌شده: " + v.current;
+    else if (v.update_available) out.textContent = "نسخه تازه موجود است: " + v.latest + " — برای ارتقا، نسخه پین‌شده در entrypoint.sh را عوض و سرویس را بازبیلد کنید.";
+    else out.textContent = "به‌روز است؛ آخرین نسخه هم " + v.latest + " است.";
+  } catch(e) { out.textContent = "خطا در بررسی نسخه."; }
+});
+
 async function loadLinks(){
   const links = await api("/panel/api/links");
   const list = $("links-list");
@@ -414,18 +601,21 @@ async function loadSettings(){
   $("set-sni").value = s.tls_domain || "";
   $("set-web").checked = !!s.web_enabled;
   $("set-webfqdn").value = s.web_fqdn || "";
+  $("set-snimask").checked = !!s.unknown_sni_mask;
 }
 
 $("settings-form").addEventListener("submit", async (ev)=>{
   ev.preventDefault();
   $("settings-error").textContent = "";
   $("settings-saved").className = "banner ok"; $("settings-saved").style.display = "none";
+  $("settings-applied").style.display = "none";
   const payload = {
     sponsor_enabled: $("set-sponsor").checked,
     ad_tag: $("set-adtag").value.trim(),
     tls_domain: $("set-sni").value.trim(),
     web_enabled: $("set-web").checked,
-    web_fqdn: $("set-webfqdn").value.trim()
+    web_fqdn: $("set-webfqdn").value.trim(),
+    unknown_sni_mask: $("set-snimask").checked
   };
   /* client-side mirror of the server validation, for instant feedback */
   if (payload.ad_tag && !/^[0-9a-fA-F]{32}$/.test(payload.ad_tag)){
@@ -444,7 +634,10 @@ $("settings-form").addEventListener("submit", async (ev)=>{
   try {
     const r = await api("/panel/api/settings", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(payload)});
-    if (r.restart_required){
+    if (r.applied_via === "reload"){
+      $("settings-applied").style.display = "block";
+      $("restart-banner").className = "banner";
+    } else if (r.restart_required){
       $("settings-saved").style.display = "block";
       $("restart-banner").className = "banner wn";
     }
@@ -452,6 +645,42 @@ $("settings-form").addEventListener("submit", async (ev)=>{
   } catch(e) {
     $("settings-error").textContent = "خطا در ذخیره: " + e.message;
   } finally { btn.disabled = false; }
+});
+
+$("export-btn").addEventListener("click", async ()=>{
+  try {
+    const res = await fetch("/panel/api/settings/export", {credentials:"same-origin"});
+    if (res.status === 401){ showLogin(); return; }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "panel-settings-export.json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+    toast("خروجی تنظیمات گرفته شد");
+  } catch(e) { toast("خروجی گرفتن ممکن نشد"); }
+});
+$("import-btn").addEventListener("click", ()=>$("import-file").click());
+$("import-file").addEventListener("change", async (ev)=>{
+  const f = ev.target.files[0]; ev.target.value = "";
+  if (!f) return;
+  $("import-error").textContent = "";
+  $("import-saved").style.display = "none";
+  let payload;
+  try { payload = JSON.parse(await f.text()); }
+  catch(e) { $("import-error").textContent = "فایل JSON معتبر نیست."; return; }
+  try {
+    const r = await api("/panel/api/settings/import", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify(payload)});
+    await loadSettings();
+    $("import-saved").style.display = "block";
+    if (r.applied_via === "reload") $("restart-banner").className = "banner";
+    else if (r.restart_required) $("restart-banner").className = "banner wn";
+    toast("تنظیمات وارد شد");
+  } catch(e) {
+    $("import-error").textContent = "واردکردن ممکن نشد: " + e.message;
+  }
 });
 
 /* boot: if a session already exists, /panel/api/status succeeds and we go

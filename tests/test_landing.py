@@ -39,6 +39,8 @@ def main():
     text = gen.render(state)
     check(state["title"] in text, "title rendered")
     check(links["ee"] in text and links["web"] in text, "links in markdown")
+    check("up-to-date Telegram" in text and "6.7.2" in text,
+          "ee link carries the update-your-Telegram note (A6)")
     check(state["sponsor_channel"] in text, "sponsor channel mentioned")
 
     minimal = {"core_secret": secret, "native_host": "h.example", "native_port": 1,
