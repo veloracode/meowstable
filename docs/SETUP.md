@@ -131,10 +131,22 @@ again.
   - `GIST_ID` — the gist id from step 2
   - optional: `GIST_FILENAME` (default `landing.md`),
     `TG_BOT_TOKEN` + `TG_CHAT_ID` for down/up alerts
+  - optional (Railway credit watch): `RAILWAY_API_TOKEN` +
+    `RAILWAY_PROJECT_ID` + `RAILWAY_CREDIT_LIMIT_USD` (e.g. `5` on the
+    free plan) — the watchdog then alerts once per month when the
+    month's estimated usage crosses ~80% of the limit. If the usage
+    cannot be measured, it stays silent rather than guessing.
 - [ ] Actions tab → `watchdog` → Run workflow. Confirm the run succeeds
       and the gist now shows a fresh "Last checked" time.
 - [ ] The schedule (every 30 min) takes it from there. An endpoint is
       only marked down after **2 consecutive** failed runs.
+- [ ] Survival note: GitHub disables scheduled workflows after 60
+      days without *repository* activity, and a gist-only watchdog
+      creates none — so the workflow commits a `watchdog/heartbeat.txt`
+      timestamp to its own repo whenever the last one is ~a week old.
+      The watchdog also dead-man-alerts via Telegram if a run finds
+      the previous run's heartbeat older than 36 h. Do not disable the
+      heartbeat step.
 
 ## 5. Take stock
 

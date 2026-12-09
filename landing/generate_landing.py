@@ -187,6 +187,26 @@ def render(state):
         lines.append(f"⚠️ {WEB_HONESTY_LABEL} — برای اسپانسر، لینک اصلی را بده.")
         lines.append("")
 
+    # 2b) Per-ISP lane ordering (Dec 2026 field data, MahsaNet):
+    # blocking mechanics differ per ISP — connection resets on
+    # MCI/TCI/Shatel, non-TLS replies on Irancell/Asiatech, silent
+    # drops on Rightel — and Cloudflare's CDN is throttled on every
+    # ISP, so the WEB lane is the fallback, never the first choice.
+    lines.append("<details>")
+    lines.append("<summary>کدام لینک برای اینترنت من بهتر است؟</summary>")
+    lines.append("")
+    lines.append("قاعده کلی برای همه: **اول لینک نیتیو (ee)**، اگر نشد **dd**، و **WEB آخرین انتخاب** است؛ چون CDN کلودفلر روی همه اپراتورها کند و فشرده می‌شود، WEB معمولاً وصل می‌شود ولی ممکن است وسط کار بایستد — مخصوصاً برای فایل و ویدیو.")
+    lines.append("")
+    lines.append("- **همراه اول (MCI):** قطع‌کردن معمولاً با ریست (RST) است؛ اگر ee وصل نشد چند دقیقه صبر کنید و دوباره بزنید، یا dd را امتحان کنید.")
+    lines.append("- **ایرانسل (Irancell):** گاهی پاسخ جعلی غیر-TLS برمی‌گردد یا روی IPv6 اتصال بی‌صدا قطع می‌شود؛ در تنظیمات APN فقط IPv4 را بگذارید و نیتیو را دوباره امتحان کنید.")
+    lines.append("- **مخابرات (TCI):** مثل همراه اول ریست می‌زند؛ اگر یک SNI جواب نداد، لینک ee با SNI دیگر را از همین صفحه بردارید.")
+    lines.append("- **شاتل (Shatel):** ریست می‌زند؛ نیتیو اول، و اگر مرد WEB را روی دسکتاپ تست کنید.")
+    lines.append("- **آسیاتک (Asiatech):** پاسخ غیر-TLS و تایم‌اوت روی کلودفلر زیاد است؛ WEB روی آسیاتک ضعیف‌ترین گزینه است — نیتیو را در اولویت بگذارید.")
+    lines.append("- **رایتل (Rightel):** قطع‌شدن بی‌صداست (نه ریست، نه خطا)؛ صبر کنید و چند بار دوباره تلاش کنید.")
+    lines.append("")
+    lines.append("</details>")
+    lines.append("")
+
     # 3) Troubleshooting, collapsed so the page stays short.
     lines.append("<details>")
     lines.append("<summary>وصل نشد؟</summary>")

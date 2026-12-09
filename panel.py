@@ -56,6 +56,13 @@ on-demand health checklist. Settings gained tls_domains (extra SNI
 domains; one ee link per domain), support_handle and the sponsor
 checklist ticks; EXTRA_SECRETS env users get their own link cards.
 
+Round v4: the decoy bind can no longer kill the panel (B1); a valid
+non-object JSON body gets a 400 instead of a hung request (B2); the
+canary clock starts at first engine contact with a generous boot
+timeout (B4); expired sessions/login fails are swept periodically;
+panel responses carry nosniff and the UI a strict CSP; /panel/api/
+status exposes the built-in SNI rotation pool (sni_pool).
+
 The default Telemt WEB carrier is "https" (plain HTTP requests + long
 polling), which this simple relay supports. WebSocket carriers are NOT
 relayed here; they would need a terminator that preserves Upgrade headers
@@ -85,7 +92,10 @@ PANEL_PORT = int(os.environ.get("PANEL_PORT", os.environ.get("PORT", "8080")))
 WEB_RELAY_PORT = int(os.environ.get("WEB_RELAY_PORT", "18080"))
 MTPROXY_PORT = int(os.environ.get("MTPROXY_PORT", "3128"))
 DECOY_DIR = os.environ.get("DECOY_DIR", "/app/decoy")
-DECOY_PORT = 18081
+# The decoy origin port must match the upstream entrypoint.sh writes
+# into telemt.toml (127.0.0.1:18081); the env override exists so tests
+# can run several panels on one host without colliding.
+DECOY_PORT = int(os.environ.get("DECOY_PORT", "18081"))
 
 PANEL_PASSWORD = os.environ.get("PANEL_PASSWORD", "")
 PANEL_UI_FILE = os.environ.get(
@@ -112,6 +122,12 @@ CANARY_ENABLED = os.environ.get("PANEL_CANARY", "1") != "0"
 CANARY_INTERVAL = float(os.environ.get("PANEL_CANARY_INTERVAL", "30"))
 CANARY_GRACE = float(os.environ.get("PANEL_CANARY_GRACE", "120"))
 CANARY_STRIKES = int(os.environ.get("PANEL_CANARY_STRIKES", "5"))
+# The canary clock starts at the FIRST successful engine contact, not
+# at panel start (B4): the entrypoint starts the panel before an
+# unbounded Telemt download, so a slow download must not look like a
+# wedged engine. If the engine has NEVER answered after this generous
+# boot window, the boot itself is wedged and strikes count anyway.
+CANARY_BOOT_TIMEOUT = float(os.environ.get("PANEL_CANARY_BOOT_TIMEOUT", "900"))
 
 # Traffic history (S5): one summary snapshot every HISTORY_INTERVAL
 # seconds into a JSONL ring on the data dir, capped at
@@ -226,6 +242,28 @@ def normalize_support_handle(value):
     if not match:
         return None
     return "@" + match.group(1)
+
+
+# Built-in FakeTLS SNI rotation pool (v4): vetted candidates the
+# operator can add to tls_domains with one click in Settings when the
+# current SNI dies on an ISP. Every entry serves real TLS 1.3 with a
+# valid certificate and does not redirect. No SNI can be validated
+# from outside Iran (Dec 2026 research), so the notes stay generic:
+# the operator's in-country test decides which one works per ISP.
+SNI_POOL = [
+    {"domain": "www.microsoft.com",
+     "note": "پیش‌فرض فعلی کیت؛ انتخاب محافظه‌کارانه"},
+    {"domain": "www.apple.com",
+     "note": "کاندید چرخش؛ روی اپراتور خودتان تست کنید"},
+    {"domain": "www.amazon.com",
+     "note": "کاندید چرخش؛ روی اپراتور خودتان تست کنید"},
+    {"domain": "dl.google.com",
+     "note": "هاست دانلود گوگل؛ کاندید چرخش"},
+    {"domain": "www.wikipedia.org",
+     "note": "سبک و پایدار؛ کاندید چرخش"},
+    {"domain": "github.com",
+     "note": "کاندید چرخش؛ روی بعضی نت‌ها ممکن است کند باشد"},
+]
 
 
 def data_dir():
@@ -561,6 +599,7 @@ def history_read():
 def _history_loop():
     while True:
         time.sleep(HISTORY_INTERVAL)
+        _sweep_state()  # session/fail prune rides this always-on loop too
         stats = telemt_stats()
         if stats is None:
             continue  # API down: leave a gap, never a fabricated point
@@ -575,18 +614,32 @@ def _history_loop():
 # --- canary (S2) ---------------------------------------------------------------
 
 def _canary_loop():
-    """Panel-as-canary: when the Control API stays dead past the boot
-    grace period, exit non-zero so entrypoint.sh tears the service
-    down and the platform restarts it. The decision is logged first —
-    the Railway log must say WHY the service restarted."""
+    """Panel-as-canary: when the Control API stays dead past the grace
+    period, exit non-zero so entrypoint.sh tears the service down and
+    the platform restarts it. The decision is logged first — the
+    Railway log must say WHY the service restarted.
+
+    The clock is anchored to the first successful engine contact
+    (B4), not to panel start: the entrypoint starts this panel BEFORE
+    downloading Telemt, and that download is unbounded, so counting
+    from panel start would kill healthy slow boots. Only when the
+    engine has never answered at all within CANARY_BOOT_TIMEOUT is
+    the boot itself treated as wedged and strikes counted."""
     fails = 0
+    engine_seen_at = None
     while True:
         time.sleep(CANARY_INTERVAL)
-        if time.time() - STARTED_AT < CANARY_GRACE:
-            continue  # boot grace: Telemt may still be downloading/starting
         if telemt_api_health():
+            if engine_seen_at is None:
+                engine_seen_at = time.time()
             fails = 0
             continue
+        now = time.time()
+        if engine_seen_at is None:
+            if now - STARTED_AT < CANARY_BOOT_TIMEOUT:
+                continue  # engine may still be downloading/starting
+        elif now - engine_seen_at < CANARY_GRACE:
+            continue  # grace after first contact (engine restarts)
         fails += 1
         sys.stderr.write(
             "[panel] canary: Telemt Control API /v1/health failed "
@@ -702,6 +755,24 @@ def login_failed(ip):
         _login_fails.setdefault(ip, []).append(time.time())
 
 
+def _sweep_state():
+    """Prune expired sessions and stale login-fail timestamps.
+    Without this, both dicts only ever shrink when the same token/IP
+    is seen again, so a long-lived panel accumulates them unboundedly
+    (audit missing-feature #4). Called from the always-on history
+    loop; cheap and lock-guarded."""
+    now = time.time()
+    with _state_lock:
+        for token in [t for t, exp in _sessions.items() if exp <= now]:
+            _sessions.pop(token, None)
+        for ip in list(_login_fails):
+            recent = [t for t in _login_fails[ip] if now - t < LOGIN_WINDOW]
+            if recent:
+                _login_fails[ip] = recent
+            else:
+                _login_fails.pop(ip, None)
+
+
 def load_ui():
     try:
         with open(PANEL_UI_FILE, "rb") as fh:
@@ -769,6 +840,10 @@ class PanelHandler(BaseHTTPRequestHandler):
               extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        # Panel/API responses only (the WEB relay does not come
+        # through here): never let a browser MIME-sniff a response
+        # into something executable (audit missing-feature #2).
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         for key, value in (extra_headers or []):
             self.send_header(key, value)
@@ -841,7 +916,14 @@ class PanelHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self._send_json(400, {"error": "invalid JSON body"})
             return None
-        return data if isinstance(data, dict) else None
+        if isinstance(data, dict):
+            return data
+        # Valid JSON but not an object ([1,2], 123, "x", null): this
+        # MUST still answer (B2). Returning None silently here made
+        # callers treat it as "error already sent" and hang the
+        # request (and its handler thread) forever.
+        self._send_json(400, {"error": "JSON object required"})
+        return None
 
     # -- auth -----------------------------------------------------------------
     def _session_token(self):
@@ -920,6 +1002,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             "ad_tag_set": bool(eff["ad_tag"]),
             "tls_domain": eff["tls_domain"],
             "tls_domains": list(eff["tls_domains"]),
+            "sni_pool": SNI_POOL,
             "web_enabled": bool(eff["web_enabled"]),
             "web_fqdn": eff["web_fqdn"],
             "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
@@ -1033,7 +1116,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         })
         if eff["web_enabled"] and eff["web_fqdn"]:
             dns_ok = _dns_resolves(eff["web_fqdn"])
-            decoy_ok = _http_ok("127.0.0.1", DECOY_PORT, "/")
+            decoy_ok = DECOY_OK and _http_ok("127.0.0.1", DECOY_PORT, "/")
             checks.append({
                 "id": "web", "label": "لاین WEB (DNS + صفحه فریب)",
                 "ok": bool(dns_ok and decoy_ok),
@@ -1174,7 +1257,16 @@ class PanelHandler(BaseHTTPRequestHandler):
         if PANEL_UI_HTML is None:
             self._send(500, b"Panel UI file (panel_ui.html) not found.")
             return
-        self._send(200, PANEL_UI_HTML, "text/html; charset=utf-8")
+        # The UI is one self-contained page (inline script/style,
+        # data: fonts/icons/manifest, same-origin fetch), so a strict
+        # CSP costs nothing and blocks any injected markup from
+        # phoning out (audit missing-feature #2).
+        csp = ("default-src 'none'; script-src 'unsafe-inline'; "
+               "style-src 'unsafe-inline'; font-src data:; img-src data:; "
+               "manifest-src data:; connect-src 'self'; base-uri 'none'; "
+               "form-action 'self'; frame-ancestors 'none'")
+        self._send(200, PANEL_UI_HTML, "text/html; charset=utf-8",
+                   [("Content-Security-Policy", csp)])
 
     # -- main dispatch ------------------------------------------------------------
     def _handle(self):
@@ -1282,18 +1374,46 @@ class PanelHandler(BaseHTTPRequestHandler):
     do_DELETE = _handle
 
 
+# Set by main(): whether the loopback decoy origin is serving. The
+# decoy is auxiliary (Telemt's WEB decoy upstream); the doctor reads
+# this so a dead decoy shows as a failed WEB check, not a dead panel.
+DECOY_OK = False
+
+
 def main():
-    decoy = ThreadingHTTPServer(("127.0.0.1", DECOY_PORT), DecoyHandler)
+    global DECOY_OK
+    # Bind the panel server FIRST (B1): /health and the admin API are
+    # what supervision and Railway depend on. The decoy bind used to
+    # run first with no error handling, so anything holding the fixed
+    # decoy port (a predecessor panel still shutting down, a second
+    # instance) killed the whole process before /health existed.
     panel = ThreadingHTTPServer(("0.0.0.0", PANEL_PORT), PanelHandler)
-    threading.Thread(target=decoy.serve_forever, daemon=True).start()
+    decoy = None
+    for attempt in range(5):
+        try:
+            decoy = ThreadingHTTPServer(("127.0.0.1", DECOY_PORT), DecoyHandler)
+            break
+        except OSError as exc:
+            if attempt == 4:
+                sys.stderr.write(
+                    "[panel] WARNING: decoy origin port %d unavailable "
+                    "(%s); continuing WITHOUT the decoy origin — /health "
+                    "and the admin panel stay up, the WEB decoy degrades.\n"
+                    % (DECOY_PORT, exc))
+                sys.stderr.flush()
+            else:
+                time.sleep(1)  # a predecessor may still be releasing it
+    if decoy is not None:
+        DECOY_OK = True
+        threading.Thread(target=decoy.serve_forever, daemon=True).start()
     threading.Thread(target=_history_loop, daemon=True).start()
     if CANARY_ENABLED:
         threading.Thread(target=_canary_loop, daemon=True).start()
     eff = effective_settings()
     sys.stderr.write(
-        "[panel] listening on :%d (decoy origin on 127.0.0.1:%d, web=%s, admin=%s, canary=%s)\n"
-        % (PANEL_PORT, DECOY_PORT, eff["web_enabled"], bool(PANEL_PASSWORD),
-           CANARY_ENABLED)
+        "[panel] listening on :%d (decoy origin on 127.0.0.1:%d %s, web=%s, admin=%s, canary=%s)\n"
+        % (PANEL_PORT, DECOY_PORT, "up" if DECOY_OK else "DOWN",
+           eff["web_enabled"], bool(PANEL_PASSWORD), CANARY_ENABLED)
     )
     panel.serve_forever()
 

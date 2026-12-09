@@ -295,6 +295,136 @@ Implemented from `research_notes/meowstable-rounds7-10-summary-20261208.md`
   list and Lane B is the secondary lane; the documented Worker
   deploy in worker/README.md stands until 1–21 have bedded in.
 
+## Round v4 (2026-12-09, main tree)
+Implemented from `~/workspace/meowstable-v4-audit/AUDIT.md` (hostile
+audit: 8 confirmed bugs B1–B8 + a flaky supervision test + 5 missing
+features + UI list) and
+`~/workspace/research_notes/meowstable-final-validation-20261209-0447/report.md`
+(Dec 2026 validation research). Full changelog in `V4.md`.
+
+- **B1** panel.py: the panel server binds FIRST; the decoy bind is
+  retried briefly, then logged and skipped — a taken decoy port can
+  no longer kill /health or the admin panel. `DECOY_PORT` env
+  override (default 18081) exists for tests. Doctor reports a dead
+  decoy via the new `DECOY_OK` flag.
+- **B2** `_json_body`: a valid-JSON non-object body now gets a 400
+  ("JSON object required") instead of hanging the request forever.
+- **B3** watchdog: Telegram alerts are sent BEFORE the gist PATCH
+  and the PATCH is wrapped in try/except — a transient GitHub
+  failure can no longer swallow a transition alert. The PATCH is
+  also read back and compared (missing-feature #5).
+- **B4** canary clock anchored to the FIRST successful engine
+  contact (+ `PANEL_CANARY_GRACE` after it); a never-seen engine
+  only counts strikes after `PANEL_CANARY_BOOT_TIMEOUT` (default
+  900 s), so an unbounded Telemt download cannot trip the canary.
+- **B5** entrypoint curl: `--connect-timeout 15 --max-time 600`.
+- **B6** watchdog `tcp_check` catches `ValueError` (non-numeric
+  port in a hand-edited state file = failed probe, not a crash).
+- **B7** entrypoint: a panel-settings.json that fails to parse (or
+  is not a JSON object) is renamed to `panel-settings.json.invalid`
+  with a loud ERROR and boot continues on env values; it is never
+  renamed to `.applied`, so the UI can no longer show unapplied
+  values as live.
+- **B8** watchdog `write_json` is atomic (tmp file + os.replace),
+  matching panel.py's `persist_settings`.
+- **Flaky SupervisionTest fixed at the root:** the test panels
+  shared the fixed decoy port 18081 (B1's collision) and the
+  supervision test did a single-shot /health read with no readiness
+  poll. Tests now pass an isolated `DECOY_PORT` per panel and poll
+  /health until ready; the canary test pins
+  `PANEL_CANARY_BOOT_TIMEOUT=0` for the never-seen-engine case.
+- **Binary cache (missing-feature #1):** after a verified download
+  the entrypoint stores the Telemt binary at
+  `$DATA_DIR/bin/telemt-<version>-<arch>-<libc>`; later boots
+  restore it with no download. Restarts no longer depend on GitHub.
+- **Security headers (missing-feature #2):** all panel `_send`
+  responses carry `X-Content-Type-Options: nosniff`; the panel UI
+  additionally gets a strict CSP (the page is fully self-contained:
+  inline script/style, data: fonts/icons/manifest, same-origin
+  fetch). The WEB relay is untouched.
+- **Session sweep (missing-feature #4):** `_sweep_state()` prunes
+  expired sessions and stale login-fail entries; called from the
+  canary and history loops.
+- **Watchdog survival (research change #3):** the workflow commits
+  `watchdog/heartbeat.txt` to its own repo whenever the last
+  heartbeat is ~a week old, so GitHub's 60-day scheduled-workflow
+  auto-disable (which counts *repository* activity, and a gist-only
+  watchdog creates none) never triggers; permissions gained
+  `contents: write` for that commit only. check.py records a
+  `_heartbeat` in its state each run and dead-man-alerts once via
+  Telegram when the previous heartbeat is older than
+  `WATCHDOG_DEADMAN_SECONDS` (default 36 h). Optional Railway
+  credit watch: `RAILWAY_API_TOKEN` + `RAILWAY_PROJECT_ID` +
+  `RAILWAY_CREDIT_LIMIT_USD` → the month's estimated usage is
+  fetched from Railway's GraphQL API; at ≥80% an alert fires once
+  per month. Unmeasurable usage stays silent — no number is ever
+  invented.
+- **SNI rotation pool (research change #5):** `SNI_POOL` in
+  panel.py (microsoft/apple/amazon/dl.google.com/wikipedia/github)
+  is exposed via `/panel/api/status` (`sni_pool`) and rendered in
+  Settings with one-click "add to tls_domains" buttons (state-aware:
+  primary/active badges). Notes stay generic on purpose — no SNI
+  can be validated from outside Iran.
+- **Landing per-ISP guidance:** new collapsed section «کدام لینک
+  برای اینترنت من بهتر است؟» — native ee first, dd second, WEB
+  last (Cloudflare CDN is throttled on every ISP per MahsaNet Nov
+  2026), with per-ISP notes: RST on MCI/TCI/Shatel, non-TLS replies
+  + IPv6 silent drops on Irancell, Cloudflare timeouts on Asiatech
+  (WEB weakest there), silent drops on Rightel.
+- **UI polish (audit §5, same design language):** `--ink3` raised
+  #5f7099 → #7d90b8 (≈AA on the navy bg); `aria-live` on toast +
+  restart banner; tabs gained tablist/tab/tabpanel roles and
+  `aria-selected`; visible `:focus-visible` rings incl. switch
+  tracks; ≥44px touch targets (buttons, tabs, switch hit area —
+  visual size unchanged); ≤480px single-column breakpoint; 12px
+  floor for Persian microtype (`.card .k`, `.tag`); text summary
+  fallback for the history chart (`#history-summary`); link rows
+  expand on tap; `prefers-reduced-motion` disables transitions and
+  backdrop blur.
+- **Redeploy runbook (research change #9):** `docs/REDEPLOY.md` —
+  BPB-style timed (<15 min) runbook to a fresh Railway account,
+  reusing the persisted secret + the panel settings export.
+
+### Considered and deferred (v4)
+- **Direct-Worker WEB lane rewrite (research changes #1/#2) —
+  DEFERRED to a deployment-side follow-up.** Replacing
+  "Worker → Telemt WEB" with a ProxyGosha-style direct Worker WEB
+  proxy is an architecture change to Lane B, not a code fix: it
+  needs its own worker implementation, end-to-end acceptance tests
+  (Desktop + Android WebView + iOS) and an operator decision,
+  because the current lane works and Telemt WEB in the shipped
+  3.5.17 binary is itself unverified. Not in v4 code.
+- **Wispbyte third lane (research change #1) — DEFERRED to a
+  deployment-side follow-up.** It is a deployment (an account, a
+  panel-host install, a separate @MTProxybot registration), not
+  code; whether Wispbyte permits/supports raw-TCP MTProxy is still
+  unverified in the research. The landing page already tolerates
+  extra lanes when a deployment adds one.
+- **Per-user quotas/expiry (research change #4, MTProxyMax
+  pattern) — DEFERRED** (unchanged from A2/S10): the Control API's
+  rotate-secret endpoint is documented 404 in the current runtime,
+  and the new Railway credit alert covers the budget-exhaustion
+  warning that quotas would mitigate.
+- **Sleep-policy decision (research change #6) — operator test,
+  not code:** whether an inbound TCP-proxy connection wakes a
+  slept Railway service (and survives to Telemt) cannot be settled
+  from documentation; it needs a real deployment measurement.
+
+## Test evidence — round v4 (2026-12-09, local, main tree)
+- `tests/test_v4.py` → 27 tests OK: B1 decoy collision (panel up,
+  doctor flags the dead decoy), B2 non-object JSON → 400 on login
+  and settings, B3 alert survives a raising patch_gist, B4 canary
+  boot window (no exit while never-seen; exit 3 after a seen engine
+  dies), B5 curl flags, B6 bad port, B7 corrupt/non-dict settings →
+  .invalid (valid settings still apply), B8 atomic writes, binary
+  cache restore executed end-to-end via a fake Telemt, CSP/nosniff
+  headers, session sweep, gist read-back match + mismatch, dead-man
+  once-only, credit alert once-per-month + silent-when-unmeasurable,
+  landing per-ISP guidance, v4 UI markers + node --check.
+- Full suite after v4: `bash tests/run_all.sh` → **ALL TESTS PASS,
+  3 consecutive runs** (the v3 supervision flake is gone), plus
+  `python3 tests/test_panel_ui.py` → 10/10 OK.
+
 ## Build progress
 - [x] Research Telemt 3.5.17 schema + release assets
 - [x] Core files (Dockerfile, entrypoint.sh, panel.py, telemt.toml.example, railway.toml)
@@ -307,6 +437,9 @@ Implemented from `research_notes/meowstable-rounds7-10-summary-20261208.md`
       import hoisted; nothing else survived removal review. The decoy
       HTML exists twice (decoy/index.html and inline in worker.js)
       because a Worker cannot read repo files — intentional.
+- [x] Round v4 (2026-12-09) — B1–B8 fixes, watchdog survival
+      (heartbeat + dead-man), SNI pool, binary cache, UI polish,
+      docs/REDEPLOY.md; tests/test_v4.py added (27 tests).
 
 ## Test evidence — round v3 (2026-12-08, local, staging tree)
 - `tests/test_v3.py` → 25 tests OK (run inside run_all.sh):
@@ -341,6 +474,18 @@ Implemented from `research_notes/meowstable-rounds7-10-summary-20261208.md`
   a dead Telemt port → 502, decoy origin on 127.0.0.1:18081 serves.
 
 ## Build lessons (same-session, per code-craft Gate 2)
+- (v4, 2026-12-09) The v3 supervision test flaked because test
+  panels shared the FIXED production decoy port 18081 and the test
+  read /health single-shot. Rule: any process a test starts gets
+  isolated ports for EVERY socket it binds (not just its main one),
+  and every readiness check polls. The same collision was a real
+  production bug (B1) — a flaky test is a bug report, not noise.
+- (v4, 2026-12-09) The applied-settings filename is
+  `panel-settings.json.applied` (suffix on the full name), not
+  `panel-settings.applied.json` — a v4 regression test initially
+  asserted the wrong name and failed against correct code. Rule:
+  copy identifiers from the code, never from memory of the audit
+  text.
 - A redaction layer in the file-writing path mangled source lines of the
   form `secret=<interpolated-value>` into `secret=<redacted>`, breaking
   syntax in 3 files. Fix pattern: build such strings by concatenation /

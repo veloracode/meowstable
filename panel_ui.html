@@ -24,7 +24,7 @@
   :root{
     --bg:#020409; --surface:rgba(13,20,38,.78); --surface2:rgba(20,30,55,.78); --surface3:rgba(28,40,70,.85);
     --input:rgba(2,5,14,.72); --border:rgba(148,184,255,.14); --border2:rgba(148,184,255,.3);
-    --ink:#f2f6ff; --ink2:#a9b8d8; --ink3:#5f7099;
+    --ink:#f2f6ff; --ink2:#a9b8d8; --ink3:#7d90b8;
     --accent:#2dd4bf; --accent2:#6ee7d8; --accent-ink:#032622; --accent-dim:rgba(45,212,191,.13); --accent-mid:rgba(45,212,191,.22);
     --aur1:#2dd4bf; --aur2:#818cf8; --aur3:#f472b6; --aur4:#38bdf8;
     --glow:0 0 30px rgba(45,212,191,.35); --ok:#34d399; --ok-bg:rgba(52,211,153,.13);
@@ -56,26 +56,31 @@
     border:1px solid var(--border);border-radius:18px;padding:16px;backdrop-filter:blur(14px);box-shadow:var(--shadow)}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
   @media(max-width:720px){.grid{grid-template-columns:repeat(2,1fr)}}
-  .card .k{font-size:11px;color:var(--ink3);font-weight:600;letter-spacing:.4px}
+  @media(max-width:480px){.grid{grid-template-columns:1fr !important}.link-card{flex-wrap:wrap}}
+  .card .k{font-size:12px;color:var(--ink3);font-weight:600;letter-spacing:.4px}
   .card .v{font-size:16.5px;font-weight:800;margin-top:3px}
   .card .s{font-size:12px;color:var(--ink2)}
   .card .s.ok{color:var(--ok)} .card .s.er{color:var(--er)} .card .s.wn{color:var(--wn)}
   .sec-title{font-size:12.5px;color:var(--ink2);font-weight:700;margin:20px 2px 10px}
   .link-card{display:flex;align-items:center;gap:12px;background:linear-gradient(170deg,rgba(255,255,255,.05),rgba(255,255,255,0) 40%),var(--surface);
     border:1px solid var(--border);border-radius:18px;padding:13px 15px;margin-bottom:10px;backdrop-filter:blur(14px)}
-  .tag{font-size:10.5px;font-weight:800;border-radius:8px;padding:4px 9px;color:#02120e;flex-shrink:0}
+  .tag{font-size:12px;font-weight:800;border-radius:8px;padding:4px 9px;color:#02120e;flex-shrink:0}
   .tag.ee{background:linear-gradient(120deg,var(--accent2),var(--accent))}
   .tag.dd{background:linear-gradient(120deg,#a5c8ff,#818cf8);color:#0a1030}
   .tag.web{background:linear-gradient(120deg,#fcd34d,#fbbf24);color:#241a02}
-  .link-text{flex:1;font-size:12px;color:var(--ink2);direction:ltr;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .btn{border:1px solid var(--border2);background:var(--surface2);color:var(--ink);border-radius:12px;
+  .link-text{flex:1;font-size:12px;color:var(--ink2);direction:ltr;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+  .link-text.expanded{white-space:normal;overflow:visible;text-overflow:clip;word-break:break-all}
+  .btn{border:1px solid var(--border2);background:var(--surface2);color:var(--ink);border-radius:12px;min-height:44px;
+    display:inline-flex;align-items:center;justify-content:center;
     padding:8px 16px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:transform .08s ease, box-shadow .2s ease}
+  .btn:focus-visible,.tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .btn.primary{background:linear-gradient(120deg,var(--accent2),var(--accent));color:var(--accent-ink);border:none;box-shadow:var(--glow)}
   .btn.ghost{background:transparent}
   .btn:active{transform:scale(.97)}
   .btn:disabled{opacity:.5;cursor:default}
   .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-  .tab{border:1px solid var(--border);background:var(--surface);color:var(--ink2);border-radius:999px;
+  .tab{border:1px solid var(--border);background:var(--surface);color:var(--ink2);border-radius:999px;min-height:44px;
+    display:inline-flex;align-items:center;
     padding:7px 18px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;backdrop-filter:blur(14px)}
   .tab.active{background:var(--accent-dim);border-color:rgba(45,212,191,.45);color:var(--accent2)}
   .banner{border-radius:14px;padding:12px 16px;font-size:13px;margin:14px 0;display:none}
@@ -93,9 +98,10 @@
   .rowline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px}
   .rowline .t{font-weight:700;font-size:14px}
   .rowline .d{font-size:12px;color:var(--ink2)}
-  .switch{position:relative;width:50px;height:28px;flex-shrink:0;cursor:pointer}
+  .switch{position:relative;width:56px;height:44px;flex-shrink:0;cursor:pointer}
   .switch input{opacity:0;width:0;height:0}
-  .track{position:absolute;inset:0;border-radius:999px;background:var(--surface3);border:1px solid var(--border2);transition:.2s}
+  .switch input:focus-visible + .track{box-shadow:0 0 0 3px var(--accent-dim);border-color:rgba(45,212,191,.55)}
+  .track{position:absolute;top:8px;bottom:8px;right:3px;left:3px;border-radius:999px;background:var(--surface3);border:1px solid var(--border2);transition:.2s}
   .track:before{content:"";position:absolute;width:20px;height:20px;border-radius:50%;background:var(--ink2);top:3px;right:4px;transition:.2s}
   .switch input:checked + .track{background:var(--accent-mid);border-color:rgba(45,212,191,.5)}
   .switch input:checked + .track:before{transform:translateX(-21px);background:var(--accent)}
@@ -120,6 +126,14 @@
     font-weight:600;opacity:0;pointer-events:none;transition:.25s;z-index:50}
   #toast.show{opacity:1;transform:translateX(50%) translateY(0)}
   [hidden]{display:none !important}
+  @media (prefers-reduced-motion: reduce){
+    *,*:before,*:after{transition:none !important;animation:none !important}
+    .card,.link-card,.tab,dialog::backdrop{backdrop-filter:none}
+  }
+  .pool-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--border)}
+  .pool-row:last-child{border-bottom:none}
+  .pool-row .dom{flex:1;font-size:13px}
+  .pool-row .note{font-size:12px;color:var(--ink3)}
   .checkrow{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
   .checkrow:last-child{border-bottom:none}
   .checkrow .ic{font-weight:800;flex-shrink:0;width:22px;text-align:center}
@@ -181,17 +195,17 @@
     </div>
   </header>
 
-  <nav class="tabs">
-    <button class="tab active" data-screen="dashboard">داشبورد</button>
-    <button class="tab" data-screen="links">لینک‌ها</button>
-    <button class="tab" data-screen="settings">تنظیمات</button>
-    <button class="tab" data-screen="help">راهنما</button>
+  <nav class="tabs" role="tablist" aria-label="بخش‌های پنل">
+    <button class="tab active" role="tab" id="tab-dashboard" aria-selected="true" aria-controls="screen-dashboard" data-screen="dashboard">داشبورد</button>
+    <button class="tab" role="tab" id="tab-links" aria-selected="false" aria-controls="screen-links" data-screen="links">لینک‌ها</button>
+    <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="screen-settings" data-screen="settings">تنظیمات</button>
+    <button class="tab" role="tab" id="tab-help" aria-selected="false" aria-controls="screen-help" data-screen="help">راهنما</button>
   </nav>
 
-  <div class="banner" id="restart-banner">تنظیمات ذخیره شده‌اند اما هنوز روی موتور اعمال نشده‌اند؛ برای اعمال، سرویس را یک بار ری‌استارت کنید.</div>
+  <div class="banner" id="restart-banner" aria-live="polite">تنظیمات ذخیره شده‌اند اما هنوز روی موتور اعمال نشده‌اند؛ برای اعمال، سرویس را یک بار ری‌استارت کنید.</div>
 
   <!-- ========== DASHBOARD ========== -->
-  <section id="screen-dashboard">
+  <section id="screen-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
     <div class="card" id="firstrun-card" hidden style="margin-top:14px">
       <div class="rowline" style="margin:0">
         <div><div class="t">چک‌لیست راه‌اندازی و اسپانسر</div><div class="d">این قدم‌ها را کامل کنید تا اسپانسر واقعاً نمایش داده شود؛ هر قدم به بخش مربوطش وصل است.</div></div>
@@ -237,6 +251,7 @@
       <div class="sec-title" style="margin-top:0">ترافیک در گذر زمان</div>
       <svg id="history-chart" width="100%" height="90" preserveAspectRatio="none" aria-hidden="true"></svg>
       <p class="hint" id="history-hint">نمودار ترافیک کل موتور از وقتی پنل روشن است (هر چند دقیقه یک نقطه).</p>
+      <p class="hint" id="history-summary"></p>
     </div>
     <div class="card" style="margin-top:14px">
       <div class="rowline" style="margin:0">
@@ -251,7 +266,7 @@
   </section>
 
   <!-- ========== LINKS ========== -->
-  <section id="screen-links" hidden>
+  <section id="screen-links" role="tabpanel" aria-labelledby="tab-links" hidden>
     <div class="sec-title">لینک‌های اتصال</div>
     <div id="links-list"></div>
     <div style="margin:4px 0 10px">
@@ -262,7 +277,7 @@
   </section>
 
   <!-- ========== SETTINGS ========== -->
-  <section id="screen-settings" hidden>
+  <section id="screen-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <form id="settings-form">
       <div class="rowline">
         <div><div class="t">اسپانسر (چنل تبلیغاتی)</div><div class="d">نمایش چنل اسپانسر به کاربرهای پروکسی از مسیر middle-proxy تلگرام</div></div>
@@ -279,6 +294,7 @@
       <label class="f" for="set-sni-extras">دامنه‌های SNI اضافه (tls_domains) — با کاما جدا کنید</label>
       <input type="text" id="set-sni-extras" class="ltr mono" placeholder="old.example.com, backup.example.org" autocomplete="off">
       <div class="hint">موتور برای هر دامنه این فهرست هم لینک ee جدا می‌سازد و همه هم‌زمان کار می‌کنند. <b>ترفند چرخش SNI:</b> قبل از عوض‌کردن دامنه اصلی، دامنه قدیمی را همین‌جا اضافه کنید؛ آن‌وقت لینک‌های ee قبلی بعد از چرخش هم وصل می‌شوند و کسی بیرون نمی‌ماند. هر دامنه باید یک سایت واقعی و در دسترس باشد. حداکثر ۸ دامنه.</div>
+      <div id="sni-pool"></div>
 
       <label class="f" for="set-support">آیدی پشتیبانی (support_handle)</label>
       <input type="text" id="set-support" class="ltr mono" placeholder="@YourSupport" autocomplete="off">
@@ -326,7 +342,7 @@
   </section>
 
   <!-- ========== HELP ========== -->
-  <section id="screen-help" hidden>
+  <section id="screen-help" role="tabpanel" aria-labelledby="tab-help" hidden>
     <div class="card help" style="margin-top:14px">
       <div class="sec-title" style="margin-top:0">راهنمای کار با پنل MeowStable</div>
       <p>این راهنما برای کسی است که این پروکسی را اداره می‌کند. لازم نیست متخصص باشید؛ هر بخش را قدم‌به‌قدم انجام دهید.</p>
@@ -446,7 +462,7 @@
   <button class="btn" id="qr-close">بستن</button>
 </dialog>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <!-- Printable connection sheet (steal #6): filled by JS, print-only. -->
 <div id="qr-sheet"></div>
@@ -501,8 +517,11 @@ $("logout-btn").addEventListener("click", async ()=>{
 /* tabs */
 document.querySelectorAll(".tab").forEach(tab=>{
   tab.addEventListener("click", ()=>{
-    document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
+    document.querySelectorAll(".tab").forEach(t=>{
+      t.classList.remove("active"); t.setAttribute("aria-selected", "false");
+    });
     tab.classList.add("active");
+    tab.setAttribute("aria-selected", "true");
     ["dashboard","links","settings","help"].forEach(name=>{
       $("screen-"+name).hidden = (name !== tab.dataset.screen);
     });
@@ -551,6 +570,7 @@ async function refreshAll(){
     $("st-web").textContent = st.web_enabled ? "روشن" : "خاموش";
     $("st-web-sub").textContent = st.web_fqdn || "—";
     $("restart-banner").className = "banner" + (st.restart_required ? " wn" : "");
+    sniPool = st.sni_pool || [];
     renderChecklist(st);
     renderPosture(st);
     loadHistory();
@@ -653,6 +673,7 @@ function linkCard(tagClass, tagText, label, link, badgeText){
   row.className = "link-card";
   const t = document.createElement("span"); t.className = "tag " + tagClass; t.textContent = tagText;
   const txt = document.createElement("span"); txt.className = "link-text mono"; txt.textContent = link; txt.title = link;
+  txt.addEventListener("click", ()=>txt.classList.toggle("expanded"));
   row.append(t, txt);
   if (badgeText){
     const b = document.createElement("span"); b.className = "badge"; b.textContent = badgeText;
@@ -703,6 +724,7 @@ async function loadLinks(){
 
 /* ---- first-run / sponsor checklist (steal #3) ---- */
 let settingsCache = null;
+let sniPool = [];
 
 function renderChecklist(st){
   const card = $("firstrun-card");
@@ -830,6 +852,13 @@ async function loadHistory(){
   svg.innerHTML = '<polygon points="' + area + '" fill="rgba(45,212,191,.18)"></polygon>' +
     '<polyline points="' + line + '" fill="none" stroke="#2dd4bf" stroke-width="2"></polyline>';
   $("history-hint").textContent = "ترافیک کل موتور در " + faNum(pts.length) + " نقطه اخیر؛ آخرین مقدار: " + fmtBytes(pts[pts.length-1].total_octets);
+  /* text fallback for the chart (screen readers / no-JS-canvas) */
+  const vals = pts.map(p=>p.total_octets);
+  const t0 = new Date(pts[0].ts*1000).toLocaleString("fa-IR");
+  const t1 = new Date(pts[pts.length-1].ts*1000).toLocaleString("fa-IR");
+  $("history-summary").textContent = "خلاصه متنی نمودار: از " + t0 + " تا " + t1 +
+    "؛ کمترین ترافیک کل: " + fmtBytes(Math.min(...vals)) +
+    "؛ بیشترین: " + fmtBytes(Math.max(...vals)) + ".";
 }
 
 /* ---- printable QR sheet (steal #6) ---- */
@@ -892,6 +921,59 @@ async function loadSettings(){
   $("set-web").checked = !!s.web_enabled;
   $("set-webfqdn").value = s.web_fqdn || "";
   $("set-snimask").checked = !!s.unknown_sni_mask;
+  renderSniPool();
+}
+
+/* ---- SNI rotation pool (v4): one click adds a candidate to the
+   tls_domains field above; saving the form is what applies it. ---- */
+function currentExtras(){
+  return $("set-sni-extras").value.split(",").map(x=>x.trim()).filter(Boolean);
+}
+function renderSniPool(){
+  const box = $("sni-pool");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!sniPool.length) return;
+  const head = document.createElement("div");
+  head.className = "sec-title";
+  head.textContent = "استخر چرخش SNI — کاندیدهای آماده";
+  box.appendChild(head);
+  const primary = ($("set-sni").value || "").trim();
+  const extras = currentExtras();
+  for (const item of sniPool){
+    const row = document.createElement("div");
+    row.className = "pool-row";
+    const dom = document.createElement("span");
+    dom.className = "dom mono"; dom.dir = "ltr"; dom.style.textAlign = "right";
+    dom.textContent = item.domain;
+    const note = document.createElement("span");
+    note.className = "note"; note.textContent = item.note || "";
+    row.append(dom, note);
+    if (item.domain === primary){
+      const b = document.createElement("span");
+      b.className = "badge"; b.textContent = "دامنه اصلی فعلی";
+      row.append(b);
+    } else if (extras.includes(item.domain)){
+      const b = document.createElement("span");
+      b.className = "badge"; b.textContent = "فعال در اضافه‌ها";
+      row.append(b);
+    } else {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "btn";
+      btn.textContent = "افزودن به اضافه‌ها";
+      btn.addEventListener("click", ()=>{
+        const cur = currentExtras();
+        if (!cur.includes(item.domain)){
+          cur.push(item.domain);
+          $("set-sni-extras").value = cur.join(", ");
+        }
+        renderSniPool();
+        toast("به دامنه‌های اضافه افزوده شد — ذخیره کنید تا اعمال شود");
+      });
+      row.append(btn);
+    }
+    box.appendChild(row);
+  }
 }
 
 $("settings-form").addEventListener("submit", async (ev)=>{

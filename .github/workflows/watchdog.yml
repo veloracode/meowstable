@@ -5,6 +5,14 @@ name: watchdog
 # between runs via actions/cache so the "2 consecutive failures" rule
 # survives stateless runners.
 #
+# Survival: GitHub disables scheduled workflows after 60 days without
+# REPOSITORY activity — and a watchdog that only updates a Gist creates
+# none. The heartbeat step below therefore commits a timestamp file to
+# this repo whenever the last one is ~a week old, which keeps the
+# schedule alive forever. check.py additionally records a heartbeat in
+# its own state and dead-man-alerts (via Telegram) if a run finds the
+# previous heartbeat older than 36 h.
+#
 # Required repository secrets:
 #   LANDING_STATE_JSON  Full contents of landing_state.json (contains the
 #                       core secret — keep this repository PRIVATE).
@@ -14,6 +22,11 @@ name: watchdog
 #   GIST_FILENAME       File inside the gist (default: landing.md).
 #   TG_BOT_TOKEN        Telegram bot token for transition alerts.
 #   TG_CHAT_ID          Telegram chat id for transition alerts.
+#   RAILWAY_API_TOKEN   Railway API token for the credit watch.
+#   RAILWAY_PROJECT_ID  Railway project id for the credit watch.
+#   RAILWAY_CREDIT_LIMIT_USD
+#                       Monthly credit limit (e.g. 5 for the free plan);
+#                       the watchdog alerts once per month at ~80%.
 
 on:
   schedule:
@@ -26,8 +39,10 @@ concurrency:
   group: watchdog
   cancel-in-progress: false
 
+# contents: write is ONLY for the heartbeat commit below (a timestamp
+# file in this repo). Nothing else in the run writes to the repo.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   check:
@@ -59,4 +74,24 @@ jobs:
           GIST_FILENAME: ${{ secrets.GIST_FILENAME }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+          RAILWAY_CREDIT_LIMIT_USD: ${{ secrets.RAILWAY_CREDIT_LIMIT_USD }}
         run: python3 watchdog/check.py
+
+      - name: Commit watchdog heartbeat (keeps the schedule alive)
+        run: |
+          mkdir -p watchdog
+          last="$(cat watchdog/heartbeat.txt 2>/dev/null || echo 1970-01-01T00:00:00Z)"
+          last_epoch="$(date -u -d "$last" +%s 2>/dev/null || echo 0)"
+          now_epoch="$(date -u +%s)"
+          if [ $((now_epoch - last_epoch)) -lt 518400 ]; then
+            echo "heartbeat is fresh (<6 days); no commit needed"
+            exit 0
+          fi
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > watchdog/heartbeat.txt
+          git config user.name "meowstable-watchdog"
+          git config user.email "watchdog@localhost"
+          git add watchdog/heartbeat.txt
+          git commit -m "watchdog heartbeat"
+          git push

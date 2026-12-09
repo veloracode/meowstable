@@ -124,7 +124,8 @@ valid_slug() {
 # the values flow through the same checks as environment variables. The
 # file is then renamed to panel-settings.applied.json: its presence tells
 # the panel the settings are live; a fresh panel-settings.json means
-# "saved, waiting for a restart".
+# "saved, waiting for a restart". A file that fails to parse is renamed
+# to panel-settings.invalid.json instead (B7) and never shown as applied.
 PANEL_SETTINGS_FILE="${PANEL_SETTINGS_FILE:-}"
 if [ -z "$PANEL_SETTINGS_FILE" ]; then
     _ms_dir="${DATA_DIR:-/data}"
@@ -136,13 +137,23 @@ fi
 export PANEL_SETTINGS_FILE
 if [ -f "$PANEL_SETTINGS_FILE" ]; then
     log "Applying panel-saved settings from $PANEL_SETTINGS_FILE"
-    eval "$(python3 - "$PANEL_SETTINGS_FILE" <<'PYEOF'
+    # B7: a corrupt/unparseable settings file must NOT be silently
+    # consumed and renamed to .applied (the panel would then show the
+    # values as live while the engine runs the old config). The
+    # emitter exits non-zero on any parse failure; the file is moved
+    # aside to .invalid, loudly, and boot continues with env values.
+    if _ms_env="$(python3 - "$PANEL_SETTINGS_FILE" <<'PYEOF'
 import json, shlex, sys
 try:
     with open(sys.argv[1]) as fh:
         s = json.load(fh)
-except Exception:
-    sys.exit(0)
+    if not isinstance(s, dict):
+        raise ValueError("settings root is not a JSON object")
+except Exception as exc:
+    sys.stderr.write(
+        "[meowstable] ERROR: cannot parse panel settings %s: %s\n"
+        % (sys.argv[1], exc))
+    sys.exit(3)
 def emit(name, value):
     print("%s=%s" % (name, shlex.quote(str(value))))
 if isinstance(s.get("sponsor_enabled"), bool):
@@ -163,8 +174,14 @@ if isinstance(s.get("tls_domains"), list):
 if isinstance(s.get("support_handle"), str):
     emit("SUPPORT_HANDLE", s["support_handle"])
 PYEOF
-)"
-    mv "$PANEL_SETTINGS_FILE" "$PANEL_SETTINGS_FILE.applied"
+)"; then
+        eval "$_ms_env"
+        mv "$PANEL_SETTINGS_FILE" "$PANEL_SETTINGS_FILE.applied"
+    else
+        log "ERROR: panel settings file is corrupt — moved aside to $PANEL_SETTINGS_FILE.invalid; continuing with environment values only."
+        mv "$PANEL_SETTINGS_FILE" "$PANEL_SETTINGS_FILE.invalid"
+    fi
+    unset _ms_env
 fi
 
 # --- Data dir --------------------------------------------------------------
@@ -534,10 +551,26 @@ fi
 ASSET="telemt-${TELEMT_ARCH}-linux-${TELEMT_LIBC}.tar.gz"
 URL="https://github.com/telemt/telemt/releases/download/${TELEMT_VERSION}/${ASSET}"
 
+# Binary cache on the data volume (audit missing-feature #1): the
+# install dir lives in the ephemeral container layer, so without this
+# every restart re-downloads the engine — and a slow/blocked GitHub
+# turns a routine restart into a long outage (see B4/B5). The cache
+# is keyed by version+arch+libc; only a binary that passed the same
+# verification as a fresh download is ever stored here.
+CACHE_BIN="$DATA_DIR/bin/telemt-${TELEMT_VERSION}-${TELEMT_ARCH}-${TELEMT_LIBC}"
+if [ ! -x "$BIN_DIR/telemt" ] && [ -x "$CACHE_BIN" ]; then
+    install -m 0755 "$CACHE_BIN" "$BIN_DIR/telemt"
+    log "Telemt $TELEMT_VERSION restored from the data-volume cache (no download)."
+fi
+
 if [ ! -x "$BIN_DIR/telemt" ]; then
     log "Downloading Telemt $TELEMT_VERSION ($ASSET)"
     tmp="$(mktemp -d)"
-    curl -fsSL --retry 3 -o "$tmp/$ASSET" "$URL" || die "Download failed: $URL"
+    # B5: --retry does not cover a connection that stalls mid-transfer;
+    # bound both the connect phase and the whole transfer so a hung
+    # download fails (and the platform restarts us) instead of wedging
+    # the boot forever with /health green but no engine.
+    curl -fsSL --connect-timeout 15 --max-time 600 --retry 3 -o "$tmp/$ASSET" "$URL" || die "Download failed: $URL"
     if [ -n "$TELEMT_SHA256" ]; then
         (cd "$tmp" && printf '%s  %s\n' "$TELEMT_SHA256" "$ASSET" | sha256sum -c -) \
             || die "sha256 mismatch for $ASSET — refusing to run an unverified binary."
@@ -550,6 +583,14 @@ if [ ! -x "$BIN_DIR/telemt" ]; then
     found="$(find "$tmp" -type f -name telemt | head -n 1)"
     [ -n "$found" ] || die "Binary 'telemt' not found inside $ASSET."
     install -m 0755 "$found" "$BIN_DIR/telemt"
+    # Populate the volume cache for the next restart (best effort: a
+    # failed cache write must never fail the boot).
+    mkdir -p "$DATA_DIR/bin" 2>/dev/null || true
+    if cp "$BIN_DIR/telemt" "$CACHE_BIN.tmp" 2>/dev/null; then
+        mv "$CACHE_BIN.tmp" "$CACHE_BIN" 2>/dev/null || rm -f "$CACHE_BIN.tmp"
+    else
+        log "WARNING: could not cache the Telemt binary on the data volume."
+    fi
     rm -rf "$tmp"
 fi
 log "Telemt binary: $("$BIN_DIR/telemt" --version 2>/dev/null || echo "version output unavailable")"

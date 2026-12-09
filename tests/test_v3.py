@@ -137,6 +137,11 @@ def start_panel(env_extra, wait_health=True):
         "WEB_FQDN": FQDN,
         "WEB_RELAY_PORT": str(free_port()),
         "MTPROXY_PORT": str(free_port()),
+        # Isolated decoy port per panel: panels used to share the
+        # fixed production port 18081, so a sibling test's panel that
+        # had not exited yet killed the next one at bind time (B1) —
+        # the root cause of the flaky SupervisionTest.
+        "DECOY_PORT": str(free_port()),
         "DECOY_DIR": decoy_dir,
         "DATA_DIR": tmp,
         # Canary/history are exercised by dedicated tests; keep them
@@ -496,6 +501,10 @@ class CanaryTest(unittest.TestCase):
             "PANEL_CANARY_INTERVAL": "0.2",
             "PANEL_CANARY_GRACE": "0",
             "PANEL_CANARY_STRIKES": "3",
+            # B4: the canary clock starts at first engine contact;
+            # BOOT_TIMEOUT=0 makes a never-seen engine count strikes
+            # immediately, which is what this test exercises.
+            "PANEL_CANARY_BOOT_TIMEOUT": "0",
         })
         try:
             rc = proc.wait(timeout=10)
@@ -687,6 +696,8 @@ class SupervisionTest(unittest.TestCase):
             "PANEL_PASSWORD": "test-password",
             "PUBLIC_HOST": HOST,
             "PUBLIC_PORT": PORT,
+            # Isolated decoy port (B1): never the shared fixed 18081.
+            "DECOY_PORT": str(free_port()),
             # The fake Telemt serves no Control API; keep the canary
             # from racing this test — panel death here is manual.
             "PANEL_CANARY": "0",
@@ -707,12 +718,25 @@ class SupervisionTest(unittest.TestCase):
                 time.sleep(0.2)
             self.assertIsNotNone(telemt_pid, "fake telemt never started")
             # Panel is up (entrypoint started it before the download).
-            conn = http.client.HTTPConnection("127.0.0.1", panel_port, timeout=5)
-            conn.request("GET", "/health")
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
-            self.assertEqual(resp.status, 200)
+            # Poll for readiness instead of a single-shot request: the
+            # panel binds a moment after the fake Telemt writes its
+            # pidfile, and the old single shot raced that window.
+            health_deadline = time.time() + 15
+            health_status = None
+            while time.time() < health_deadline:
+                try:
+                    conn = http.client.HTTPConnection(
+                        "127.0.0.1", panel_port, timeout=5)
+                    conn.request("GET", "/health")
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    health_status = resp.status
+                    if health_status == 200:
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            self.assertEqual(health_status, 200)
             # Kill the panel: supervision must take everything down.
             subprocess.run(["pkill", "-f", "python3 /app/panel.py"],
                            check=False)
