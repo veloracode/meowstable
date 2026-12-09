@@ -147,7 +147,7 @@ def render(state):
     lines.append("## Status")
     lines.append(status_line("native", "Native proxy (all Telegram apps)"))
     if "web" in links:
-        lines.append(status_line("web", "WEB proxy (Telegram Desktop)"))
+        lines.append(status_line("web", "WEB proxy (Desktop, Android & iOS)"))
     last_checked = state.get("last_checked", "")
     if last_checked:
         lines.append(f"- Last checked: {last_checked}")
@@ -180,7 +180,7 @@ def render(state):
         lines.append(f"`{links['dd']}`")
         lines.append("")
     if "web" in links:
-        lines.append("**Telegram Desktop — WEB type:**")
+        lines.append("**WEB type (Desktop / Android / iOS):**")
         lines.append("")
         lines.append(f"`{links['web']}`")
         lines.append("")
@@ -213,7 +213,7 @@ def render(state):
     lines.append("")
     lines.append("۱. **تلگرام را به‌روز کنید** — لینک ee با تلگرام قدیمی کار نمی‌کند (دسکتاپ ۶.۷.۲+، اندروید ۱۲.۶.۴+).")
     lines.append("۲. **لینک تازه را از همین صفحه بردارید** — لینک‌های قدیمی ذخیره‌شده ممکن است مرده باشند؛ این صفحه همیشه تازه‌ترین لینک را دارد.")
-    lines.append("۳. **لاین دیگر را امتحان کنید** — اگر ee وصل نشد dd را بزنید، و روی دسکتاپ لینک WEB را هم تست کنید.")
+    lines.append("۳. **لاین دیگر را امتحان کنید** — اگر ee وصل نشد dd را بزنید، و لینک WEB را هم تست کنید.")
     lines.append("۴. **وضعیت بالای صفحه را ببینید** — اگر همه لاین‌ها قرمزند، مشکل از سرویس است، نه از گوشی شما؛ کمی صبر کنید و دوباره همین صفحه را باز کنید.")
     lines.append("۵. **تماس صوتی/تصویری** با هیچ پروکسی MTProtoای کار نمی‌کند؛ برای تماس، پروکسی را موقتاً خاموش کنید.")
     lines.append("")

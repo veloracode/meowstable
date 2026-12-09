@@ -6,13 +6,12 @@ publish dates on GitHub (veloracode/meowstable).
 ## v5.0.0 — 2026-12-09
 
 The "run it for real people" release: individual users, a hardened
-panel, and a trust/presentation pass. Driven by a second deep
-research round (`research_notes/meowstable-v5-wow-research-20261209-0513`).
+panel, and a trust/presentation pass.
 
 ### Added
-- **Per-user management in the panel** (the round-6 "A2" item,
-  un-deferred: its premise was wrong — Telemt 3.5.17's Control API
-  *does* expose full user CRUD). A new **Users** screen: create,
+- **Per-user management in the panel** (long deferred on a wrong
+  premise — Telemt 3.5.17's Control API *does* expose full user
+  CRUD, verified against Telemt's own API docs at tag 3.5.17). A new **Users** screen: create,
   edit, rotate, enable/disable, delete; per-user byte quota (total /
   daily / weekly / monthly), expiry, max connections, max unique
   IPs, up/down rate limits and an optional per-user ad tag. Changes

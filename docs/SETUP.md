@@ -1,7 +1,8 @@
 # MeowStable — operator setup checklist
 
 Work top to bottom. Estimated total: 1–2 hours the first time, ~15
-minutes for a rebuild (see the runbook at the end).
+minutes for a rebuild (see the rebuild runbook in §8 and
+`docs/REDEPLOY.md`).
 
 > ⚠️ **Risk warning first.** Railway's Acceptable Use Policy prohibits
 > operating proxies. Enforcement is real and account-level: workspaces
@@ -146,7 +147,8 @@ cannot publish a template by itself. About five minutes:
       in the landing state (`web_fqdn` is already there — the generator
       builds the standard root link; if Telemt's printed link differs,
       trust Telemt's).
-- [ ] Test in Telegram **Desktop** by adding the WEB proxy.
+- [ ] Test in Telegram by adding the WEB proxy (Desktop, or
+      Android/iOS with an up-to-date Telegram app).
 
 ## 4. Watchdog
 
@@ -270,8 +272,8 @@ The design assumption: this *will* happen. The gist URL never changes.
 ## 9. Ongoing duties (the whole list)
 
 - Check the watchdog is running (Actions tab) every week or two.
-- If you use the Wispbyte-style spare lanes or any host with a renewal
-  or login requirement, calendar it — silent expiry is the top killer.
+- If you add any spare lane or extra host with a renewal or login
+  requirement, calendar it — silent expiry is the top killer.
 - After any Telemt version bump (edit the two pinned lines at the top
   of `entrypoint.sh`), re-run `tests/run_all.sh` and re-test in-country
   before announcing.

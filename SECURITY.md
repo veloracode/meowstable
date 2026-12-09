@@ -11,9 +11,9 @@ A single-host MTProto proxy kit: the official Telemt binary
 small stdlib-only Python panel. No third-party Python packages, no
 build step, no telemetry, no analytics, no phone-home — the only
 outbound calls are the ones documented in `docs/SETUP.md` (Telemt
-release download, the optional version check, the optional watchdog
-alert webhook/gist, and whatever Telegram itself does with proxy
-traffic).
+release download, the optional version check, the watchdog's
+optional Telegram alerts and gist updates, and whatever Telegram
+itself does with proxy traffic).
 
 ## Threat model
 
@@ -63,7 +63,7 @@ traffic).
 | `TELEMT_API_TOKEN` | host env | Bearer token for the loopback Control API |
 | TOTP secret + recovery hashes | `panel-totp.json` (0600) | only SHA-256 hashes of recovery codes are stored |
 | Backup passphrase | operator's memory/password manager | never stored anywhere; a lost passphrase = a lost backup |
-| Landing/watchdog tokens | watchdog repo secrets | see `watchdog/README.md` |
+| Landing/watchdog tokens | watchdog repo secrets | see `docs/SETUP.md` §4 |
 
 ## The encrypted backup scheme (honest description)
 
