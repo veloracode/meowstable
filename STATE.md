@@ -2,6 +2,18 @@
 
 Maintained by the builder. Re-read before touching anything after a gap.
 
+## Canonical home (2026-12-09)
+- **Canonical repo: https://github.com/veloracode/meowway** — a real GitHub
+  fork of [dianap215/meowway](https://github.com/dianap215/meowway)
+  (Meowway by Diana / BlueKnight). MeowStable is the extended edition and
+  now lives in the fork; the fork relationship is a repo property and
+  survives history replacement on `main`.
+- The old repo https://github.com/veloracode/meowstable is kept (not
+  deleted) with a "Moved" notice in its README and description pointing
+  to the fork. Release v5.0.0 was recreated on the fork.
+- Future publishes of this project go to **veloracode/meowway**
+  (publisher: `~/workspace/meowstable-publish/publish_fork.py`).
+
 ## What this is
 A minimal, free-host Telegram MTProto proxy kit:
 - Lane A: Telemt (native MTProxy) on Railway, reached via Railway's TCP proxy.

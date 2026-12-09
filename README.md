@@ -1,3 +1,15 @@
+# ⚠️ MOVED — این پروژه منتقل شده است
+
+**MeowStable now lives at https://github.com/veloracode/meowway** — a fork of
+Diana's Meowway, where development continues. This repository is kept for
+history only; please use the new home.
+
+**MeowStable به https://github.com/veloracode/meowway منتقل شده** —
+فورکی از Meowway دیانا که توسعه آنجا ادامه دارد. این ریپو فقط برای
+سابقه نگه داشته می‌شود؛ لطفاً از خانه‌ی جدید استفاده کنید.
+
+---
+
 # MeowStable
 
 [![Release](https://img.shields.io/github/v/release/veloracode/meowstable)](https://github.com/veloracode/meowstable/releases)
