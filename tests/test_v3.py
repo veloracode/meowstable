@@ -330,11 +330,16 @@ class EntrypointV3Test(unittest.TestCase):
                          "env still wins over the persisted file")
 
     def test_08_require_sha_gate(self):
+        # v5 supersedes the v3 premise: the 3.5.17 checksums are now
+        # pinned in entrypoint.sh (computed from the official release
+        # assets), so REQUIRE_SHA=1 no longer trips on a stock tree —
+        # the gate now only fails when a pin is missing/blanked, which
+        # tests/test_v5.py::test_entrypoint_sha_pins covers.
         tmp = tempfile.mkdtemp()
         proc, _ = run_entrypoint(
             {"USER_SECRET": SECRET, "REQUIRE_SHA": "1"}, tmp)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("REQUIRE_SHA", proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("REQUIRE_SHA=1 but", proc.stderr)
 
 
 # --- panel: token, deep health, doctor, links/settings -------------------------
@@ -780,8 +785,8 @@ class UiMarkersTest(unittest.TestCase):
             self.assertIn(marker, self.html, marker)
 
     def test_v3_component_markers(self):
-        for marker in ('id="firstrun-card"', 'id="fr-promotion"',
-                       'id="fr-tested"', 'id="doctor-btn"',
+        for marker in ('id="firstrun-card"', 'id="wizard-body"',
+                       'id="wizard-next"', 'id="doctor-btn"',
                        'id="doctor-results"', 'id="history-chart"',
                        'id="qr-sheet"', 'id="qr-sheet-btn"',
                        'id="set-sni-extras"', 'id="set-support"',

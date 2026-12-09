@@ -154,6 +154,11 @@ Implemented from `research_notes/meowstable-round6-20261208/report.md`:
   and surfacing every user's secret in the UI widens the panel's
   exposure for a kit whose design point is one shared secret. Revisit
   when a deployment actually needs per-person links/limits.
+  **[CORRECTED in v5, 2026-12-09: the 404 premise was wrong.
+  Telemt's own API docs at tag 3.5.17 document the full user CRUD
+  surface including `POST /v1/users/{username}/rotate-secret`
+  returning the new secret. A2 shipped in v5 — see the Round v5
+  section below.]**
 - **A5 WEB base_path — DEFERRED.** Changing `base_path` invalidates
   existing WEB links (capabilities are path-bound — the same re-issue
   cost as an SNI rotation) and needs an end-to-end retest of the
@@ -405,6 +410,8 @@ features + UI list) and
   rotate-secret endpoint is documented 404 in the current runtime,
   and the new Railway credit alert covers the budget-exhaustion
   warning that quotas would mitigate.
+  **[CORRECTED in v5, 2026-12-09: premise wrong, see the A2
+  correction in the round-6 section. Shipped in v5.]**
 - **Sleep-policy decision (research change #6) — operator test,
   not code:** whether an inbound TCP-proxy connection wakes a
   slept Railway service (and survives to Telemt) cannot be settled
@@ -425,6 +432,106 @@ features + UI list) and
   3 consecutive runs** (the v3 supervision flake is gone), plus
   `python3 tests/test_panel_ui.py` → 10/10 OK.
 
+## Round v5 (2026-12-09, main tree)
+Implemented from `~/workspace/research_notes/meowstable-v5-wow-research-20261209-0513/report.md`.
+Full changelog in `V5.md` and `CHANGELOG.md`.
+
+- **Per-user management (A2 un-deferred — premise corrected).**
+  The research's correction was verified against Telemt's own
+  `docs/Architecture/API/API.md` + `docs/Telemt/Telemt API.yaml` at
+  tag 3.5.17 (fetched from the repo): full user CRUD exists,
+  including `rotate-secret` (200/202 + the new secret) and
+  `/v1/stats/users/quota`. Panel: `_telemt_api_call` (status-aware
+  sibling of `_telemt_api_request`), Users screen (CRUD, quota/
+  period/expiry/conns/IPs/rates/ad-tag, per-user ee/dd cards from
+  `UserInfo.links`, live traffic + quota remaining), and the
+  durability pair: `panel-users.json` (panel-owned store) +
+  entrypoint emitter into the `[access]` maps (strict validation,
+  `.invalid` quarantine — same contract as B7). Mutations are
+  API-first with the settings-style `applied_via`/`restart_required`
+  honesty when the engine is down.
+- **Per-user pages** `/u/<token>` (192-bit tokens, constant-time
+  compare, no admin data — asserted in tests; QR reuses the panel's
+  embedded Arase library, extracted at runtime).
+- **Panel TOTP 2FA** (stdlib RFC 6238, default off): two-step login
+  via single-use pre-auth tokens, replay protection by persisted
+  last counter, one-time recovery codes (hashes only), disable
+  requires password + code. 3x-ui audit lessons applied (strict
+  base32 — a malformed secret can never silently disable 2FA).
+- **Encrypted backup/restore** (settings + users + core secret;
+  PBKDF2-HMAC-SHA256 200k + HMAC-CTR + encrypt-then-MAC, disclosed
+  as a stdlib construction in SECURITY.md) + Panic Rebuild card.
+- **Trust pack:** `SECURITY.md`; Telemt 3.5.17 sha256 pins built in
+  for all four assets — x86_64-gnu `0570762ddcd79530d666b09e955b955bb52c9e134cc8b8ed1a0f50ad28d58a0e`,
+  x86_64-musl `f1591635849e0aad31f147692b21726da2f49499aae3ece79f8760c92925133a`,
+  aarch64-gnu `f0d3d06d029f2b21dc66a44069bcc7bd20d32fcb34b5867c5250cee647785de6`,
+  aarch64-musl `c80b0159b41cf410b2a87cf62676d67a16a537bd7207602b60dd9ce56e14d1f6`
+  (downloaded from `github.com/telemt/telemt/releases/download/3.5.17/`
+  on 2026-12-09; the gnu binary was executed: `telemt 3.5.17`).
+  REQUIRE_SHA stays opt-in; its gate semantics updated and the v3
+  gate test updated with a pointer comment.
+- **Presentation pack:** README rewritten (FA-first + English
+  summary, badges, comparison table, Deploy button); CHANGELOG.md
+  (v1→v5). **Screenshots NOT shipped**: the sandbox Chromium is a
+  hardened build that blocks loopback/local rendering
+  (ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS); four workarounds
+  tried, none worked — documented in V5.md rather than faked.
+- **Railway:** `railway.toml` → `railway.json` (same semantics);
+  SETUP.md §1b template-publishing steps. Nothing published to
+  Railway (operator step by design).
+- **Setup wizard:** the first-run checklist became a guided
+  SNI → sponsor → MTProxybot → test sequence with per-step bodies
+  and registration copy buttons (`core_secret` added to the
+  session-gated links payload for that step).
+
+### Build lessons (v5, per code-craft Gate 2)
+- The v4-era mental model of panel.py was stale in four places
+  (build_links shape, settings keys, session internals, `_send`
+  conventions) — every one surfaced by reading the code before
+  editing, and the one edit written from memory failed cleanly
+  against a wrong anchor. Read-then-edit is not optional on a
+  2.5k-line file.
+- `panel.py` silently lacked `base64`/`hashlib`/`struct`/
+  `urllib.parse` imports for the new code — the first TOTP request
+  crashed the handler thread (RemoteDisconnected in tests). The
+  test suite caught it in minutes; a handler-crash is exactly the
+  failure mode a smoke request per new endpoint exists for.
+- The panel had no `do_PATCH` — BaseHTTPRequestHandler answered
+  501. New HTTP verbs need the do_* binding checked, not assumed.
+- TOTP replay protection interacts with the enable step: the
+  confirmation code's counter is consumed, so the first login
+  needs the *next* window's code. Real authenticator users hit
+  this too — it is correct behaviour, and the test now encodes it.
+- A merged rate-limit pair of (0, absent) normalizes to "no rate
+  limit" in the store; without that, entrypoint's emitter would
+  have quarantined the whole users file over one user's edit.
+- The entrypoint users emitter runs inside `$( )` with a heredoc —
+  the same proven pattern as the B7 settings emitter; the config
+  it produces parses under `tomllib` with real datetime/bool/int
+  types (asserted in the smoke test before panel work began).
+
+### Considered and deferred (v5)
+- **Screenshots** — environment-blocked, see above. Add real ones
+  from a normal browser after the first deployment.
+- v4's deployment-side deferrals stand (direct-Worker WEB lane,
+  Wispbyte lane, sleep-policy measurement).
+
+## Test evidence — round v5 (2026-12-09, local, main tree)
+- `tests/test_v5.py` → 9 groups PASS: user CRUD via a fake 3.5.17
+  user API (Bearer-checked; quota-remaining math; engine-derived
+  links), validation battery (8 bad payloads + duplicate + auth),
+  restart survival through the real entrypoint and regenerated
+  TOML, corrupt-users quarantine, public user page (token gate,
+  core-secret/other-user absence, token rotation), TOTP over HTTP
+  (gate, single-use pre-auth, replay rejection, recovery single
+  use, disable), TOTP/backup units (fixed-clock windows, tamper),
+  backup round-trip between two panels, sha pins + REQUIRE_SHA.
+- Two v3 assertions updated for deliberate v5 contract changes
+  (REQUIRE_SHA with built-in pins; wizard-rendered checklist
+  ticks) — both carry pointer comments in `tests/test_v3.py`.
+- Full suite: `bash tests/run_all.sh` → ALL TESTS PASS ×3
+  consecutive runs (final gate, after all tree changes).
+
 ## Build progress
 - [x] Research Telemt 3.5.17 schema + release assets
 - [x] Core files (Dockerfile, entrypoint.sh, panel.py, telemt.toml.example, railway.toml)
@@ -440,6 +547,11 @@ features + UI list) and
 - [x] Round v4 (2026-12-09) — B1–B8 fixes, watchdog survival
       (heartbeat + dead-man), SNI pool, binary cache, UI polish,
       docs/REDEPLOY.md; tests/test_v4.py added (27 tests).
+- [x] Round v5 (2026-12-09) — per-user management + pages, TOTP
+      2FA, encrypted backup, SECURITY.md, built-in sha256 pins,
+      setup wizard, README/CHANGELOG, railway.json; V5.md;
+      tests/test_v5.py added (9 groups). Screenshots deferred
+      (sandbox Chromium blocks local rendering — see V5.md).
 
 ## Test evidence — round v3 (2026-12-08, local, staging tree)
 - `tests/test_v3.py` → 25 tests OK (run inside run_all.sh):

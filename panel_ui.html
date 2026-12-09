@@ -135,6 +135,7 @@
   .pool-row .dom{flex:1;font-size:13px}
   .pool-row .note{font-size:12px;color:var(--ink3)}
   .checkrow{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+  .checkrow.cur{background:rgba(45,212,191,.07);border-radius:10px;padding-right:8px;padding-left:8px}
   .checkrow:last-child{border-bottom:none}
   .checkrow .ic{font-weight:800;flex-shrink:0;width:22px;text-align:center}
   .checkrow .ic.ok{color:var(--ok)} .checkrow .ic.bad{color:var(--er)} .checkrow .ic.skip{color:var(--ink3)}
@@ -174,6 +175,12 @@
       <div class="err" id="login-error"></div>
       <button type="submit" class="btn primary" style="width:100%">ورود</button>
     </form>
+    <div id="login-totp" hidden>
+      <p>رمز درست بود. حالا کد شش‌رقمی برنامه احراز هویت (Authenticator) را وارد کنید؛ کد بازیابی هم قبول است.</p>
+      <input type="text" id="totp-code" class="ltr" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" style="width:100%">
+      <div class="err" id="totp-error"></div>
+      <button type="button" class="btn primary" id="totp-submit" style="width:100%">تأیید و ورود</button>
+    </div>
   </div>
 </div>
 
@@ -198,6 +205,7 @@
   <nav class="tabs" role="tablist" aria-label="بخش‌های پنل">
     <button class="tab active" role="tab" id="tab-dashboard" aria-selected="true" aria-controls="screen-dashboard" data-screen="dashboard">داشبورد</button>
     <button class="tab" role="tab" id="tab-links" aria-selected="false" aria-controls="screen-links" data-screen="links">لینک‌ها</button>
+    <button class="tab" role="tab" id="tab-users" aria-selected="false" aria-controls="screen-users" data-screen="users">کاربران</button>
     <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="screen-settings" data-screen="settings">تنظیمات</button>
     <button class="tab" role="tab" id="tab-help" aria-selected="false" aria-controls="screen-help" data-screen="help">راهنما</button>
   </nav>
@@ -208,16 +216,15 @@
   <section id="screen-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
     <div class="card" id="firstrun-card" hidden style="margin-top:14px">
       <div class="rowline" style="margin:0">
-        <div><div class="t">چک‌لیست راه‌اندازی و اسپانسر</div><div class="d">این قدم‌ها را کامل کنید تا اسپانسر واقعاً نمایش داده شود؛ هر قدم به بخش مربوطش وصل است.</div></div>
+        <div><div class="t">ویزارد راه‌اندازی و اسپانسر</div><div class="d">قدم‌به‌قدم جلو بروید تا اسپانسر واقعاً نمایش داده شود؛ هر قدم کنترل‌های خودش را همین‌جا دارد.</div></div>
         <button class="btn ghost" id="firstrun-dismiss" type="button">دیگر نشان نده</button>
       </div>
       <div id="firstrun-steps" style="margin-top:8px"></div>
-      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px;cursor:pointer">
-        <input type="checkbox" id="fr-promotion"> پروکسی را در <span class="mono" dir="ltr">@MTProxybot</span> ثبت کردم و Set promotion را زدم
-      </label>
-      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:6px;cursor:pointer">
-        <input type="checkbox" id="fr-tested"> با یک حساب غیرعضوِ کانال تست کردم و اسپانسر دیده شد
-      </label>
+      <div id="wizard-body" style="margin-top:10px"></div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn ghost" id="wizard-prev" type="button">قدم قبل</button>
+        <button class="btn" id="wizard-next" type="button">قدم بعد</button>
+      </div>
     </div>
     <div class="grid" style="margin-top:14px">
       <div class="card"><div class="k">موتور</div><div class="v" id="st-engine">—</div><div class="s" id="st-engine-sub">—</div></div>
@@ -276,6 +283,52 @@
     <p class="hint">لینک ee (فیک‌TLS) لینک اصلی است. اگر روی یک اینترنت خاص کار نکرد، اول لینک dd و بعد WEB را امتحان کنید. تنها آدرسی که به کاربرها می‌دهید صفحه لندینگ (گیست) است، نه این لینک‌های خام.</p>
   </section>
 
+  <!-- ========== USERS (v5) ========== -->
+  <section id="screen-users" role="tabpanel" aria-labelledby="tab-users" hidden>
+    <div class="rowline" style="margin-top:14px">
+      <div><div class="t">کاربران پروکسی</div><div class="d">هر کاربر سکرت، سقف حجم، انقضا و محدودیت‌های خودش را دارد و صفحه اتصال جدا (لینک + QR + حجم باقی‌مانده) می‌گیرد. تغییرات از API موتور همان لحظه اعمال می‌شوند و در فایل کاربران هم ذخیره می‌شوند تا بعد از ری‌استارت بمانند.</div></div>
+      <button class="btn primary" id="user-new-btn" type="button">کاربر تازه</button>
+    </div>
+    <div class="banner wn" id="users-api-note" style="display:none">API موتور الان در دسترس نیست؛ فهرست از فایل کاربران خوانده شده و تغییرات بعد از ری‌استارت اعمال می‌شوند.</div>
+    <div id="users-admin-list"></div>
+
+    <form id="user-form" class="card" style="margin-top:16px" hidden>
+      <div class="sec-title" style="margin-top:0" id="user-form-title">کاربر تازه</div>
+      <label class="f" for="uf-name">نام کاربری</label>
+      <input type="text" id="uf-name" class="ltr mono" maxlength="64" placeholder="e.g. ali-reza" autocomplete="off">
+      <div class="hint">فقط حروف انگلیسی، عدد، نقطه، خط‌تیره و آندرلاین (حداکثر ۶۴ حرف). نام <span class="mono" dir="ltr">user</span> برای سکرت اصلی رزرو شده است.</div>
+      <label class="f" for="uf-secret">سکرت (۳۲ هگز) — خالی یعنی ساخت خودکار</label>
+      <input type="text" id="uf-secret" class="ltr mono" maxlength="32" placeholder="auto" autocomplete="off">
+      <label class="f" for="uf-quota">سقف حجم (مگابایت) — خالی یعنی نامحدود</label>
+      <input type="number" id="uf-quota" class="ltr" min="1" placeholder="e.g. 10240">
+      <label class="f" for="uf-period">دوره سقف حجم</label>
+      <select id="uf-period">
+        <option value="">بدون دوره (سقف کلی)</option>
+        <option value="daily">روزانه</option>
+        <option value="weekly">هفتگی</option>
+        <option value="monthly">ماهانه</option>
+      </select>
+      <label class="f" for="uf-expiry">انقضا — خالی یعنی بدون انقضا</label>
+      <input type="datetime-local" id="uf-expiry" class="ltr">
+      <label class="f" for="uf-conns">حداکثر اتصال هم‌زمان — خالی یعنی نامحدود</label>
+      <input type="number" id="uf-conns" class="ltr" min="1" placeholder="e.g. 8">
+      <label class="f" for="uf-ips">حداکثر IP یکتا — خالی یعنی نامحدود</label>
+      <input type="number" id="uf-ips" class="ltr" min="1" placeholder="e.g. 4">
+      <label class="f" for="uf-rup">سقف سرعت آپلود (کیلوبیت/ثانیه) — خالی یا ۰ یعنی نامحدود</label>
+      <input type="number" id="uf-rup" class="ltr" min="0" placeholder="e.g. 4096">
+      <label class="f" for="uf-rdown">سقف سرعت دانلود (کیلوبیت/ثانیه) — خالی یا ۰ یعنی نامحدود</label>
+      <input type="number" id="uf-rdown" class="ltr" min="0" placeholder="e.g. 8192">
+      <label class="f" for="uf-adtag">تگ تبلیغاتی جدا برای این کاربر (اختیاری، ۳۲ هگز)</label>
+      <input type="text" id="uf-adtag" class="ltr mono" maxlength="32" placeholder="—" autocomplete="off">
+      <div class="err" id="user-form-error"></div>
+      <div style="display:flex;gap:10px;margin-top:12px">
+        <button type="submit" class="btn primary">ذخیره کاربر</button>
+        <button type="button" class="btn ghost" id="user-form-cancel">انصراف</button>
+      </div>
+    </form>
+    <p class="hint">صفحه هر کاربر (دکمه «صفحه کاربر») را به خودش بدهید: لینک‌ها، QR و حجم باقی‌مانده‌اش را می‌بیند و هیچ اطلاعات مدیریتی‌ای در آن نیست. اگر لینک صفحه لو رفت، از «تازه‌کردن لینک صفحه» استفاده کنید؛ لینک قبلی فوراً می‌میرد.</p>
+  </section>
+
   <!-- ========== SETTINGS ========== -->
   <section id="screen-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <form id="settings-form">
@@ -332,6 +385,54 @@
       </div>
       <div class="err" id="import-error"></div>
       <div class="banner ok" id="import-saved" style="display:none">تنظیمات از فایل وارد و ذخیره شد.</div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="sec-title" style="margin-top:0">پشتیبان کامل رمزنگاری‌شده (تنظیمات + کاربران)</div>
+      <p class="hint">این پشتیبان با خروجی تنظیمات بالا فرق دارد: همه‌چیز را می‌گیرد — تنظیمات، همه کاربران پنل با سکرت‌ها و لینک صفحه‌هایشان، و سکرت اصلی — و با گذرواژه شما رمزنگاری می‌کند (PBKDF2-HMAC-SHA256 با ۲۰۰هزار دور + جریان HMAC-SHA256 و تگ تمامیت؛ ساخت استانداردِ کتابخانه‌ای، نه یک AEAD استانداردشده — جزئیات در SECURITY.md). برای بازسازی اضطراری همین یک فایل کافی است؛ گذرواژه را گم نکنید، راه برگشتی نیست.</p>
+      <label class="f" for="backup-pass">گذرواژه پشتیبان (حداقل ۱۰ حرف)</label>
+      <input type="password" id="backup-pass" class="ltr" autocomplete="new-password" placeholder="backup passphrase">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn" id="backup-export-btn" type="button">دریافت پشتیبان رمزنگاری‌شده</button>
+        <button class="btn" id="backup-import-btn" type="button">بازیابی از پشتیبان</button>
+        <input type="file" id="backup-file" accept="application/json,.json" hidden>
+      </div>
+      <div class="err" id="backup-error"></div>
+      <div class="banner ok" id="backup-saved" style="display:none">پشتیبان بازیابی شد؛ تنظیمات و کاربران برگشتند.</div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="sec-title" style="margin-top:0">ورود دومرحله‌ای پنل (2FA / TOTP)</div>
+      <p class="hint">اگر روشن شود، ورود به پنل علاوه بر رمز، کد شش‌رقمی برنامه احراز هویت (مثل Google Authenticator یا Aegis) هم می‌خواهد. پیش‌فرض خاموش است. کدهای بازیابی را که هنگام فعال‌سازی می‌گیرید در جای امن نگه دارید — فقط یک بار نشان داده می‌شوند.</p>
+      <div id="totp-state" class="hint">در حال بررسی…</div>
+      <div id="totp-setup-box" hidden>
+        <p class="hint">این سکرت را در برنامه احراز هویت وارد کنید (یا QR را اسکن کنید)، بعد کد فعلی را برای تأیید بزنید:</p>
+        <div class="link-card"><span class="tag ee">TOTP</span><span class="link-text mono" id="totp-secret-text"></span>
+          <button class="btn" id="totp-qr-btn" type="button">QR</button></div>
+        <label class="f" for="totp-confirm-code">کد تأیید</label>
+        <input type="text" id="totp-confirm-code" class="ltr" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+        <div style="margin-top:10px"><button class="btn primary" id="totp-enable-btn" type="button">فعال‌سازی 2FA</button></div>
+      </div>
+      <div id="totp-recovery-box" class="banner ok" style="display:none"></div>
+      <div id="totp-actions" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn" id="totp-setup-btn" type="button">شروع راه‌اندازی 2FA</button>
+      </div>
+      <div id="totp-disable-box" hidden>
+        <label class="f" for="totp-disable-pass">رمز پنل</label>
+        <input type="password" id="totp-disable-pass" class="ltr" autocomplete="current-password">
+        <label class="f" for="totp-disable-code">کد فعلی یا کد بازیابی</label>
+        <input type="text" id="totp-disable-code" class="ltr" autocomplete="one-time-code">
+        <div style="margin-top:10px"><button class="btn" id="totp-disable-btn" type="button">خاموش‌کردن 2FA</button></div>
+      </div>
+      <div class="err" id="totp-settings-error"></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="sec-title" style="margin-top:0">بازسازی اضطراری (Panic Rebuild)</div>
+      <p class="hint">اگر سرویس از دست رفت (حساب میزبان بسته شد، سرویس پاک شد)، طبق ران‌بوک بازسازی در کمتر از ۱۵ دقیقه سرویس تازه را با همان سکرت و کاربرها بالا بیاورید: <span class="mono" dir="ltr">docs/REDEPLOY.md</span> در مخزن پروژه. خلاصه: سرویس تازه بسازید → متغیرها را از روی پشتیبان رمزنگاری‌شده برگردانید → پشتیبان را از همین بخش بازیابی کنید → لندینگ را به‌روز کنید. چون فقط لینک لندینگ پخش شده، کاربرها چیزی را از دست نمی‌دهند.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" id="panic-backup-btn" type="button">اول یک پشتیبان رمزنگاری‌شده بگیر</button>
+      </div>
     </div>
 
     <div class="card" style="margin-top:16px">
@@ -442,6 +543,26 @@
     </div>
 
     <div class="card help">
+      <div class="sec-title" style="margin-top:0">۸) کاربران جدا، سقف حجم و صفحه هر کاربر (تازه)</div>
+      <ol>
+        <li>از بخش <b>کاربران</b> برای هر نفر یک کاربر بسازید: سکرت جدا، سقف حجم (کلی یا روزانه/هفتگی/ماهانه)، تاریخ انقضا، سقف اتصال هم‌زمان و IP و حتی سقف سرعت.</li>
+        <li>به هر کاربر فقط <b>لینک صفحه خودش</b> را بدهید (دکمه «کپی» کنار برچسب «صفحه»): آن صفحه لینک‌های ee/dd، کد QR و حجم باقی‌مانده‌اش را نشان می‌دهد و هیچ اطلاعات مدیریتی‌ای ندارد.</li>
+        <li>اگر کاربر از سقف حجمش رد شود یا انقضایش برسد، موتور خودش وصل‌شدنش را متوقف می‌کند. «صفرکردن سهمیه» شمارنده مصرف دوره فعلی را از نو شروع می‌کند.</li>
+        <li>«چرخش سکرت» لینک‌های قبلی آن کاربر را فوراً می‌کشد؛ لینک تازه در همان صفحه کاربر قرار می‌گیرد.</li>
+        <li>اگر لینک صفحه یک کاربر لو رفت، «تازه‌کردن لینک صفحه» لینک قبلی را فوراً باطل می‌کند.</li>
+      </ol>
+    </div>
+
+    <div class="card help">
+      <div class="sec-title" style="margin-top:0">۹) پشتیبان رمزنگاری‌شده و ورود دومرحله‌ای (تازه)</div>
+      <ol>
+        <li>در تنظیمات، بخش «پشتیبان کامل رمزنگاری‌شده» همه‌چیز (تنظیمات + کاربران + سکرت اصلی) را با گذرواژه شما قفل می‌کند. این فایل را بیرون از سرویس نگه دارید؛ برای بازسازی اضطراری (بخش ۶) حیاتی است.</li>
+        <li>گذرواژه پشتیبان را گم نکنید؛ بدون آن فایل قابل بازشدن نیست و ما هم راهی برای برگرداندنش نداریم.</li>
+        <li>ورود دومرحله‌ای (2FA) ورود به همین پنل را با کد برنامه احراز هویت قوی‌تر می‌کند. کدهای بازیابی را همان لحظه فعال‌سازی در جای امن بنویسید.</li>
+      </ol>
+    </div>
+
+    <div class="card help">
       <div class="sec-title" style="margin-top:0">۷) نکات امنیتی (حتماً بخوانید)</div>
       <ol>
         <li><b>رمز پنل را به هیچ‌کس ندهید.</b> هرکس رمز پنل را داشته باشد، کنترل کامل پروکسی را دارد. اگر شک کردید لو رفته است، همان روز عوضش کنید.</li>
@@ -497,16 +618,43 @@ function showApp(){
   $("view-login").hidden = true; $("view-app").hidden = false;
   refreshAll();
 }
+let preauthToken = null;
 $("login-form").addEventListener("submit", async (ev)=>{
   ev.preventDefault();
   $("login-error").textContent = "";
   try {
-    await api("/panel/api/login", {method:"POST", headers:{"Content-Type":"application/json"},
+    const r = await api("/panel/api/login", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({password: $("login-password").value})});
     $("login-password").value = "";
+    if (r && r.totp_required){
+      preauthToken = r.preauth;
+      $("login-form").hidden = true;
+      $("login-totp").hidden = false;
+      setTimeout(()=>$("totp-code").focus(), 50);
+      return;
+    }
     showApp();
   } catch(e) {
     $("login-error").textContent = "رمز عبور اشتباه است.";
+  }
+});
+$("totp-submit").addEventListener("click", async ()=>{
+  $("totp-error").textContent = "";
+  try {
+    const res = await fetch("/panel/api/login/totp", {method:"POST", credentials:"same-origin",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({preauth: preauthToken, code: $("totp-code").value})});
+    if (!res.ok) throw new Error("bad code");
+    preauthToken = null;
+    $("totp-code").value = "";
+    $("login-totp").hidden = true;
+    $("login-form").hidden = false;
+    showApp();
+  } catch(e) {
+    $("totp-error").textContent = "کد درست نیست یا قدم ورود منقضی شده است؛ دوباره وارد شوید.";
+    preauthToken = null;
+    $("login-totp").hidden = true;
+    $("login-form").hidden = false;
   }
 });
 $("logout-btn").addEventListener("click", async ()=>{
@@ -522,9 +670,10 @@ document.querySelectorAll(".tab").forEach(tab=>{
     });
     tab.classList.add("active");
     tab.setAttribute("aria-selected", "true");
-    ["dashboard","links","settings","help"].forEach(name=>{
+    ["dashboard","links","users","settings","help"].forEach(name=>{
       $("screen-"+name).hidden = (name !== tab.dataset.screen);
     });
+    if (tab.dataset.screen === "users") loadUsers();
   });
 });
 function gotoScreen(name){
@@ -551,6 +700,7 @@ function fmtUptime(sec){
 async function refreshAll(){
   try {
     const st = await api("/panel/api/status");
+    lastStatus = st;
     const pill = $("engine-pill");
     pill.classList.toggle("down", !st.engine_up);
     $("engine-pill-text").textContent = st.engine_up ? "در حال اجرا" : "موتور خاموش است";
@@ -576,6 +726,7 @@ async function refreshAll(){
     loadHistory();
     await loadLinks();
     await loadSettings();
+    loadTotpState();
   } catch(e) { /* 401 handled inside api() */ }
 }
 
@@ -720,43 +871,117 @@ async function loadLinks(){
     if (extra.dd) list.appendChild(linkCard("dd", "DD", "امن · " + extra.name, extra.dd, ""));
   }
   $("links-unconfigured").style.display = links.configured ? "none" : "block";
+  /* the wizard's MTProxybot step needs the core secret from here */
+  if (lastStatus) renderChecklist(lastStatus);
 }
 
-/* ---- first-run / sponsor checklist (steal #3) ---- */
+/* ---- setup wizard (v5; extends the first-run checklist, steal #3) ----
+ * A guided card sequence: SNI → sponsor → @MTProxybot → test. The
+ * step list stays visible as the map; the body shows ONE step at a
+ * time with its real controls (settings jumps, registration copy
+ * buttons, the two honesty ticks). Tick state lives in JS variables
+ * synced from status, because the tick checkboxes only exist while
+ * their step is open. */
 let settingsCache = null;
 let sniPool = [];
+let lastStatus = null;
+let wizardStep = -1;               /* -1 = pick first unfinished step */
+let tickPromotion = false, tickTested = false;
+
+function wizardSteps(st){
+  return [
+    {id:"sni", done: !!st.tls_domain,
+     text: "قدم ۱ — دامنه SNI فیک‌TLS"},
+    {id:"sponsor", done: !!(st.sponsor_enabled && st.ad_tag_set),
+     text: "قدم ۲ — اسپانسر: تگ تبلیغاتی + روشن‌کردن در پنل"},
+    {id:"bot", done: !!st.promotion_done,
+     text: "قدم ۳ — ثبت پروکسی در @MTProxybot و Set promotion"},
+    {id:"test", done: !!st.sponsor_tested,
+     text: "قدم ۴ — تست با حساب غیرعضو"}
+  ];
+}
 
 function renderChecklist(st){
   const card = $("firstrun-card");
   const dismissed = localStorage.getItem("ms_firstrun_dismissed") === "1";
-  const steps = [
-    {done: !!st.tls_domain, text: "دامنه SNI انتخاب شده", go: "settings"},
-    {done: !!st.ad_tag_set, text: "تگ تبلیغاتی (ad_tag) وارد شده", go: "settings"},
-    {done: !!st.sponsor_enabled, text: "اسپانسر در پنل روشن است", go: "settings"},
-    {done: !!st.promotion_done, text: "ثبت در @MTProxybot و Set promotion انجام شده", go: "help"},
-    {done: !!st.sponsor_tested, text: "با حساب غیرعضو تست شده و اسپانسر دیده شده", go: "help"}
-  ];
+  const steps = wizardSteps(st);
   const allDone = steps.every(s=>s.done);
   card.hidden = dismissed || allDone;
   if (card.hidden) return;
-  $("fr-promotion").checked = !!st.promotion_done;
-  $("fr-tested").checked = !!st.sponsor_tested;
+  tickPromotion = !!st.promotion_done;
+  tickTested = !!st.sponsor_tested;
+  if (wizardStep < 0 || wizardStep >= steps.length)
+    wizardStep = Math.max(0, steps.findIndex(s=>!s.done));
   const box = $("firstrun-steps");
   box.innerHTML = "";
-  for (const s of steps){
+  steps.forEach((s, i)=>{
     const row = document.createElement("div");
-    row.className = "checkrow" + (s.done ? " done" : "");
+    row.className = "checkrow" + (s.done ? " done" : "") + (i === wizardStep ? " cur" : "");
     const ic = document.createElement("span");
     ic.className = "ic " + (s.done ? "ok" : "skip");
     ic.textContent = s.done ? "✓" : "○";
     const tx = document.createElement("span"); tx.className = "tx"; tx.textContent = s.text;
     const go = document.createElement("button");
-    go.className = "btn ghost"; go.type = "button"; go.textContent = "رفتن";
-    go.addEventListener("click", ()=>gotoScreen(s.go));
+    go.className = "btn ghost"; go.type = "button"; go.textContent = "باز کردن";
+    go.addEventListener("click", ()=>{ wizardStep = i; renderChecklist(st); });
     row.append(ic, tx, go);
     box.appendChild(row);
+  });
+  $("wizard-prev").disabled = wizardStep <= 0;
+  $("wizard-next").disabled = wizardStep >= steps.length - 1;
+  renderWizardBody(st, steps[wizardStep]);
+}
+
+function wizardCopyRow(label, value){
+  const row = document.createElement("div");
+  row.className = "link-card";
+  const t = document.createElement("span"); t.className = "tag ee"; t.textContent = label;
+  const txt = document.createElement("span"); txt.className = "link-text mono"; txt.textContent = value || "—";
+  const cp = document.createElement("button"); cp.className = "btn"; cp.type = "button"; cp.textContent = "کپی";
+  cp.addEventListener("click", ()=>copyText(value || ""));
+  row.append(t, txt, cp);
+  return row;
+}
+
+function renderWizardBody(st, step){
+  const body = $("wizard-body");
+  body.innerHTML = "";
+  if (!step) return;
+  const p = document.createElement("p"); p.className = "hint"; p.style.marginTop = "0";
+  if (step.id === "sni"){
+    p.textContent = "دامنه‌ای که پروکسی خودش را جای آن جا می‌زند؛ داخل لینک‌های ee قفل می‌شود. فعلی: " + (st.tls_domain || "—") + " — برای عوض‌کردنش به تنظیمات بروید و هشدار چرخش SNI را بخوانید.";
+    const b = document.createElement("button"); b.className = "btn"; b.type = "button"; b.textContent = "رفتن به تنظیمات SNI";
+    b.addEventListener("click", ()=>gotoScreen("settings"));
+    body.append(p, b);
+  } else if (step.id === "sponsor"){
+    p.textContent = "در تنظیمات، تگ ۳۲ هگزی را که از @MTProxybot می‌گیرید وارد کنید و کلید اسپانسر را روشن کنید، بعد ذخیره و یک بار ری‌استارت. وضعیت فعلی: اسپانسر " + (st.sponsor_enabled ? "روشن" : "خاموش") + " · تگ " + (st.ad_tag_set ? "وارد شده" : "وارد نشده") + ".";
+    const b = document.createElement("button"); b.className = "btn"; b.type = "button"; b.textContent = "رفتن به تنظیمات اسپانسر";
+    b.addEventListener("click", ()=>gotoScreen("settings"));
+    body.append(p, b);
+  } else if (step.id === "bot"){
+    p.textContent = "در @MTProxybot دستور /newproxy را بزنید؛ این دو مقدار را دقیقاً همین‌طور بفرستید: اول آدرس (host:port)، بعد سکرت ساده ۳۲ حرفی (نه لینک ee). بعد از گرفتن تگ، از /myproxies همان پروکسی را انتخاب و Set promotion را بزنید و لینک عمومی کانال را بفرستید.";
+    const hostport = (st.public_host && st.public_port) ? (st.public_host + ":" + st.public_port) : "";
+    body.append(p,
+      wizardCopyRow("آدرس", hostport),
+      wizardCopyRow("سکرت", (lastLinks && lastLinks.core_secret) || ""));
+    const lab = document.createElement("label");
+    lab.style.cssText = "display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px;cursor:pointer";
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = tickPromotion;
+    cb.addEventListener("change", ()=>{ tickPromotion = cb.checked; saveChecklistTicks(); });
+    lab.append(cb, document.createTextNode(" پروکسی را در @MTProxybot ثبت کردم و Set promotion را زدم"));
+    body.append(lab);
+  } else if (step.id === "test"){
+    p.textContent = "حدود یک ساعت بعد از Set promotion، با حسابی که عضو کانال نیست از پروکسی وصل شوید؛ اسپانسر باید بالای چت‌ها سنجاق شود. برای عضوهای فعلی کانال نمایش داده نمی‌شود — این خرابی نیست. اسپانسر روی لینک WEB قابل‌اعتماد نیست؛ تست را با لینک ee یا dd انجام دهید.";
+    const lab = document.createElement("label");
+    lab.style.cssText = "display:flex;gap:8px;align-items:center;font-size:13px;margin-top:6px;cursor:pointer";
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = tickTested;
+    cb.addEventListener("change", ()=>{ tickTested = cb.checked; saveChecklistTicks(); });
+    lab.append(cb, document.createTextNode(" با یک حساب غیرعضوِ کانال تست کردم و اسپانسر دیده شد"));
+    body.append(p, lab);
   }
 }
+$("wizard-prev").addEventListener("click", ()=>{ if (wizardStep > 0){ wizardStep--; refreshAll(); } });
+$("wizard-next").addEventListener("click", ()=>{ if (wizardStep < 3){ wizardStep++; refreshAll(); } });
 $("firstrun-dismiss").addEventListener("click", ()=>{
   localStorage.setItem("ms_firstrun_dismissed", "1");
   $("firstrun-card").hidden = true;
@@ -765,8 +990,8 @@ async function saveChecklistTicks(){
   try {
     const s = settingsCache || await api("/panel/api/settings");
     const payload = Object.assign({}, s, {
-      promotion_done: $("fr-promotion").checked,
-      sponsor_tested: $("fr-tested").checked
+      promotion_done: tickPromotion,
+      sponsor_tested: tickTested
     });
     delete payload.restart_required;
     await api("/panel/api/settings", {method:"POST", headers:{"Content-Type":"application/json"},
@@ -775,8 +1000,257 @@ async function saveChecklistTicks(){
     refreshAll();
   } catch(e) { toast("ذخیره چک‌لیست ممکن نشد"); }
 }
-$("fr-promotion").addEventListener("change", saveChecklistTicks);
-$("fr-tested").addEventListener("change", saveChecklistTicks);
+
+/* ---- per-user management (v5) ---- */
+let usersCache = [];
+
+async function loadUsers(){
+  try {
+    const data = await api("/panel/api/users");
+    usersCache = data.users || [];
+    $("users-api-note").style.display = data.api_available ? "none" : "block";
+    renderUsers();
+  } catch(e) { /* 401 handled inside api() */ }
+}
+
+function userActionBtn(text, fn){
+  const b = document.createElement("button");
+  b.className = "btn ghost"; b.type = "button"; b.textContent = text;
+  b.addEventListener("click", fn);
+  return b;
+}
+
+function renderUsers(){
+  const box = $("users-admin-list");
+  box.innerHTML = "";
+  if (!usersCache.length){
+    const p = document.createElement("p"); p.className = "hint";
+    p.textContent = "هنوز کاربری نیست.";
+    box.appendChild(p);
+    return;
+  }
+  for (const u of usersCache){
+    const card = document.createElement("div");
+    card.className = "card"; card.style.marginTop = "12px";
+    const head = document.createElement("div"); head.className = "rowline"; head.style.margin = "0";
+    const left = document.createElement("div");
+    const t = document.createElement("div"); t.className = "t mono"; t.dir = "ltr"; t.style.textAlign = "right";
+    t.textContent = u.username;
+    const d = document.createElement("div"); d.className = "d";
+    const bits = [];
+    bits.push(u.is_core ? "سکرت اصلی" : (u.managed ? "مدیریت‌شده از پنل" : "تعریف‌شده با env"));
+    bits.push(u.enabled ? "فعال" : "غیرفعال");
+    if (u.data_quota_bytes) bits.push("حجم: " + fmtBytes(u.used_bytes || 0) + " از " + fmtBytes(u.data_quota_bytes) +
+      (u.quota_period ? " (" + ({daily:"روزانه",weekly:"هفتگی",monthly:"ماهانه"})[u.quota_period] + ")" : "") +
+      " · باقی‌مانده: " + fmtBytes(u.quota_remaining_bytes));
+    else if (u.total_octets !== null && u.total_octets !== undefined) bits.push("مصرف کل: " + fmtBytes(u.total_octets));
+    if (u.current_connections !== null && u.current_connections !== undefined)
+      bits.push("اتصال فعال: " + faNum(u.current_connections) + " · IP یکتا: " + faNum(u.active_unique_ips ?? 0));
+    if (u.expiration_rfc3339) bits.push("انقضا: " + u.expiration_rfc3339.slice(0,10));
+    if (u.max_tcp_conns) bits.push("سقف اتصال: " + faNum(u.max_tcp_conns));
+    if (u.max_unique_ips) bits.push("سقف IP: " + faNum(u.max_unique_ips));
+    d.textContent = bits.join(" · ");
+    left.append(t, d);
+    head.append(left);
+    card.append(head);
+    for (const item of (u.links.ee || []))
+      card.appendChild(linkCard("ee", "EE", "فیک‌TLS" + (item.domain ? " · " + item.domain : "") + " · " + u.username, item.link, ""));
+    for (const link of (u.links.dd || []))
+      card.appendChild(linkCard("dd", "DD", "امن · " + u.username, link, ""));
+    if (u.page_path){
+      const full = location.origin + u.page_path;
+      const row = document.createElement("div"); row.className = "link-card";
+      const tg = document.createElement("span"); tg.className = "tag web"; tg.textContent = "صفحه";
+      const txt = document.createElement("span"); txt.className = "link-text mono"; txt.textContent = full; txt.title = full;
+      const cp = document.createElement("button"); cp.className = "btn"; cp.textContent = "کپی";
+      cp.addEventListener("click", ()=>copyText(full));
+      const qr = document.createElement("button"); qr.className = "btn"; qr.textContent = "QR";
+      qr.addEventListener("click", ()=>showQR(full, "صفحه کاربر " + u.username));
+      const rot = document.createElement("button"); rot.className = "btn"; rot.textContent = "تازه‌کردن لینک صفحه";
+      rot.addEventListener("click", async ()=>{
+        if (!confirm("لینک صفحه فعلی این کاربر فوراً باطل می‌شود. ادامه؟")) return;
+        try { await api("/panel/api/users/" + encodeURIComponent(u.username) + "/page-token", {method:"POST"});
+          toast("لینک صفحه تازه شد"); loadUsers();
+        } catch(e) { toast("خطا: " + e.message); }
+      });
+      row.append(tg, txt, cp, qr, rot);
+      card.appendChild(row);
+    }
+    if (u.managed){
+      const acts = document.createElement("div");
+      acts.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px";
+      acts.append(
+        userActionBtn("ویرایش", ()=>openUserForm(u)),
+        userActionBtn("چرخش سکرت", async ()=>{
+          if (!confirm("سکرت این کاربر عوض می‌شود و لینک‌های قبلی‌اش از کار می‌افتند. ادامه؟")) return;
+          try { const r = await api("/panel/api/users/" + encodeURIComponent(u.username) + "/rotate", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
+            toast(r.restart_required ? "سکرت تازه ذخیره شد؛ بعد از ری‌استارت اعمال می‌شود" : "سکرت چرخید"); loadUsers();
+          } catch(e) { toast("خطا: " + e.message); }
+        }),
+        userActionBtn(u.enabled ? "غیرفعال‌کردن" : "فعال‌کردن", async ()=>{
+          try { await api("/panel/api/users/" + encodeURIComponent(u.username) + "/" + (u.enabled ? "disable" : "enable"), {method:"POST"});
+            loadUsers();
+          } catch(e) { toast("خطا: " + e.message); }
+        }),
+        userActionBtn("صفرکردن سهمیه", async ()=>{
+          try { await api("/panel/api/users/" + encodeURIComponent(u.username) + "/reset-quota", {method:"POST"});
+            toast("شمارنده سهمیه صفر شد"); loadUsers();
+          } catch(e) { toast("خطا: " + e.message); }
+        }),
+        userActionBtn("حذف", async ()=>{
+          if (!confirm("کاربر «" + u.username + "» کامل حذف می‌شود. ادامه؟")) return;
+          try { await api("/panel/api/users/" + encodeURIComponent(u.username) + "/delete", {method:"POST"});
+            toast("کاربر حذف شد"); loadUsers();
+          } catch(e) { toast("خطا: " + e.message); }
+        })
+      );
+      card.appendChild(acts);
+    } else {
+      const note = document.createElement("p"); note.className = "hint";
+      note.textContent = u.is_core
+        ? "کاربر اصلی سرویس است؛ سکرتش از متغیر USER_SECRET می‌آید و از اینجا مدیریت نمی‌شود (کارت‌هایش در بخش لینک‌ها هستند)."
+        : "این کاربر با EXTRA_SECRETS تعریف شده و از env مدیریت می‌شود، نه از پنل.";
+      card.appendChild(note);
+    }
+    box.appendChild(card);
+  }
+}
+
+let editingUser = null;
+function openUserForm(u){
+  editingUser = u ? u.username : null;
+  $("user-form").hidden = false;
+  $("user-form-title").textContent = u ? ("ویرایش کاربر: " + u.username) : "کاربر تازه";
+  $("uf-name").value = u ? u.username : "";
+  $("uf-name").disabled = !!u;
+  $("uf-secret").value = "";
+  $("uf-quota").value = u && u.data_quota_bytes ? Math.round(u.data_quota_bytes / 1048576) : "";
+  $("uf-period").value = u && u.quota_period ? u.quota_period : "";
+  $("uf-expiry").value = u && u.expiration_rfc3339 ? u.expiration_rfc3339.slice(0,16) : "";
+  $("uf-conns").value = u && u.max_tcp_conns ? u.max_tcp_conns : "";
+  $("uf-ips").value = u && u.max_unique_ips ? u.max_unique_ips : "";
+  $("uf-rup").value = u && u.rate_limit_up_bps ? Math.round(u.rate_limit_up_bps / 1000) : "";
+  $("uf-rdown").value = u && u.rate_limit_down_bps ? Math.round(u.rate_limit_down_bps / 1000) : "";
+  $("uf-adtag").value = u && u.user_ad_tag ? u.user_ad_tag : "";
+  $("user-form-error").textContent = "";
+  $("user-form").scrollIntoView({behavior:"smooth", block:"start"});
+}
+$("user-new-btn").addEventListener("click", ()=>openUserForm(null));
+$("user-form-cancel").addEventListener("click", ()=>{ $("user-form").hidden = true; editingUser = null; });
+$("user-form").addEventListener("submit", async (ev)=>{
+  ev.preventDefault();
+  $("user-form-error").textContent = "";
+  const numOrNull = (id)=>{ const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+  const payload = {};
+  if (!editingUser) payload.username = $("uf-name").value.trim();
+  const sec = $("uf-secret").value.trim();
+  if (sec) payload.secret = sec;
+  const quotaMb = numOrNull("uf-quota");
+  payload.data_quota_bytes = quotaMb === null ? null : Math.round(quotaMb * 1048576);
+  payload.quota_period = $("uf-period").value || null;
+  const exp = $("uf-expiry").value;
+  payload.expiration_rfc3339 = exp ? new Date(exp).toISOString().replace(/\.\d{3}Z$/, "Z") : null;
+  payload.max_tcp_conns = numOrNull("uf-conns");
+  payload.max_unique_ips = numOrNull("uf-ips");
+  const rup = numOrNull("uf-rup"), rdown = numOrNull("uf-rdown");
+  payload.rate_limit_up_bps = rup === null ? null : rup * 1000;
+  payload.rate_limit_down_bps = rdown === null ? null : rdown * 1000;
+  payload.user_ad_tag = $("uf-adtag").value.trim() || null;
+  try {
+    const r = editingUser
+      ? await api("/panel/api/users/" + encodeURIComponent(editingUser), {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)})
+      : await api("/panel/api/users", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)});
+    $("user-form").hidden = true; editingUser = null;
+    toast(r.restart_required ? "ذخیره شد؛ اعمال کامل بعد از ری‌استارت" : "کاربر ذخیره و اعمال شد");
+    loadUsers();
+  } catch(e) { $("user-form-error").textContent = e.message; }
+});
+
+/* ---- panel 2FA settings (v5) ---- */
+let totpOtpauth = "";
+async function loadTotpState(){
+  try {
+    const s = await api("/panel/api/totp");
+    $("totp-state").textContent = s.enabled
+      ? ("روشن است · کد بازیابی باقی‌مانده: " + faNum(s.recovery_codes_left))
+      : "خاموش است.";
+    $("totp-setup-btn").style.display = s.enabled ? "none" : "";
+    if (s.enabled && !$("totp-disable-box").dataset.bound){
+      $("totp-disable-box").hidden = false; $("totp-disable-box").dataset.bound = "1";
+    }
+    if (!s.enabled) $("totp-disable-box").hidden = true;
+  } catch(e) {}
+}
+$("totp-setup-btn").addEventListener("click", async ()=>{
+  $("totp-settings-error").textContent = "";
+  try {
+    const r = await api("/panel/api/totp/setup", {method:"POST"});
+    totpOtpauth = r.otpauth_uri;
+    $("totp-secret-text").textContent = r.secret;
+    $("totp-setup-box").hidden = false;
+  } catch(e) { $("totp-settings-error").textContent = e.message; }
+});
+$("totp-qr-btn").addEventListener("click", ()=>{ if (totpOtpauth) showQR(totpOtpauth, "2FA"); });
+$("totp-enable-btn").addEventListener("click", async ()=>{
+  $("totp-settings-error").textContent = "";
+  try {
+    const r = await api("/panel/api/totp/enable", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({code: $("totp-confirm-code").value})});
+    $("totp-setup-box").hidden = true;
+    const box = $("totp-recovery-box");
+    box.style.display = "block";
+    box.textContent = "2FA روشن شد. کدهای بازیابی (فقط همین یک بار نشان داده می‌شوند — همین حالا در جای امن ذخیره کنید): " + r.recovery_codes.join("  ·  ");
+    loadTotpState();
+  } catch(e) { $("totp-settings-error").textContent = e.message; }
+});
+$("totp-disable-btn").addEventListener("click", async ()=>{
+  $("totp-settings-error").textContent = "";
+  try {
+    await api("/panel/api/totp/disable", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({password: $("totp-disable-pass").value, code: $("totp-disable-code").value})});
+    $("totp-disable-pass").value = ""; $("totp-disable-code").value = "";
+    $("totp-recovery-box").style.display = "none";
+    toast("2FA خاموش شد");
+    loadTotpState();
+  } catch(e) { $("totp-settings-error").textContent = e.message; }
+});
+
+/* ---- encrypted backup (v5) ---- */
+function downloadJson(name, obj){
+  const blob = new Blob([JSON.stringify(obj, null, 2) + "\n"], {type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+$("backup-export-btn").addEventListener("click", async ()=>{
+  $("backup-error").textContent = "";
+  try {
+    const env = await api("/panel/api/backup/export", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({passphrase: $("backup-pass").value})});
+    downloadJson("meowstable-backup.json", env);
+    toast("پشتیبان رمزنگاری‌شده دانلود شد");
+  } catch(e) { $("backup-error").textContent = e.message; }
+});
+$("backup-import-btn").addEventListener("click", ()=>$("backup-file").click());
+$("backup-file").addEventListener("change", async ()=>{
+  const f = $("backup-file").files[0];
+  $("backup-file").value = "";
+  if (!f) return;
+  $("backup-error").textContent = "";
+  try {
+    const bundle = JSON.parse(await f.text());
+    const r = await api("/panel/api/backup/import", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({passphrase: $("backup-pass").value, bundle})});
+    $("backup-saved").style.display = "block";
+    toast("بازیابی شد: " + faNum(r.users_restored) + " کاربر" + (r.restart_required ? " · برای اعمال کامل ری‌استارت کنید" : ""));
+    refreshAll(); loadUsers();
+  } catch(e) { $("backup-error").textContent = e.message; }
+});
+$("panic-backup-btn").addEventListener("click", ()=>{
+  gotoScreen("settings");
+  setTimeout(()=>$("backup-pass").focus(), 80);
+});
 
 /* ---- security posture card (S8) ---- */
 function renderPosture(st){
@@ -788,6 +1262,7 @@ function renderPosture(st){
     [p.api_loopback, "API موتور فقط روی لوپ‌بک (127.0.0.1) است"],
     [p.api_token_set, "توکن API موتور (TELEMT_API_TOKEN) تنظیم شده است"],
     [!p.settings_pending, "تنظیمات معلقی در انتظار ری‌استارت نیست"],
+    [!!p.totp_enabled, "ورود دومرحله‌ای پنل (2FA/TOTP) روشن است"],
     [p.sponsor_ready, "اسپانسر کامل است (روشن + تگ ست شده)"],
     [true, "ماسک SNI ناشناخته: " + (p.unknown_sni_mask ? "روشن" : "خاموش")]
   ];

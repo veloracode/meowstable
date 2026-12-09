@@ -72,6 +72,9 @@ Only the method and the query-free path are logged (to stderr): WEB
 capabilities and session material travel in query strings and cookies,
 so neither is ever logged.
 """
+import base64
+import binascii
+import hashlib
 import hmac
 import http.client
 import json
@@ -79,9 +82,11 @@ import os
 import re
 import secrets
 import socket
+import struct
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -556,6 +561,311 @@ def telemt_api_health():
     return _telemt_api_request("GET", "/v1/health") is not None
 
 
+def _telemt_api_call(method, path, body=None):
+    """One Control API call with an optional JSON body (v5).
+
+    Returns (status, data): data is the unwrapped `data` member of the
+    success envelope (or the decoded payload when there is no
+    envelope). Returns (status, None) for an error envelope / HTTP
+    error with a readable status, and (None, None) on transport
+    failure. Unlike _telemt_api_request this preserves the status, so
+    user-management callers can tell 404 (no such user) from 201
+    (created) and from a dead engine."""
+    headers = {}
+    if TELEMT_API_TOKEN:
+        headers["Authorization"] = "Bearer " + TELEMT_API_TOKEN
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", TELEMT_API_PORT,
+                                          timeout=TELEMT_API_TIMEOUT)
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        status = resp.status
+        raw = resp.read()
+        conn.close()
+    except OSError:
+        return None, None
+    if not raw:
+        return status, {}
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return status, None
+    if isinstance(decoded, dict):
+        if decoded.get("ok") is False:
+            return status, None
+        data = decoded.get("data")
+        return status, data if data is not None else decoded
+    return status, decoded
+
+
+# --- panel-managed users (v5) -------------------------------------------------
+# Telemt 3.5.17's Control API natively supports per-user quotas,
+# expiry, connection/IP limits and rate limits (docs/Architecture/
+# API/API.md at tag 3.5.17: POST/PATCH/DELETE /v1/users, rotate-secret,
+# reset-quota, GET /v1/stats/users/quota). This corrects the round-6
+# A2 deferral, whose premise (rotate-secret documented as 404) does
+# not hold for 3.5.17: the endpoint exists and returns the new secret.
+#
+# The panel owns the durable record in panel-users.json on the data
+# dir: the API applies changes live, and entrypoint.sh re-emits the
+# file into telemt.toml at every boot (the config is regenerated from
+# scratch, so API-only users would otherwise vanish on restart).
+# Mutations therefore go API-first, then file; when the API is down
+# the file is still written and the response says restart_required —
+# the same contract as panel settings.
+
+USERS_FILE_NAME = "panel-users.json"
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_EXPIRY_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+_QUOTA_PERIODS = ("daily", "weekly", "monthly")
+_RATE_LIMIT_MAX = 100000000000
+
+
+def users_path():
+    override = os.environ.get("PANEL_USERS_FILE", "")
+    if override:
+        return override
+    return os.path.join(data_dir(), USERS_FILE_NAME)
+
+
+def load_panel_users():
+    """The panel-managed user store: {username: entry}. Any read or
+    parse problem yields {} — the panel must never die over its own
+    store; entrypoint.sh independently quarantines a corrupt file."""
+    try:
+        with open(users_path(), "r", encoding="utf-8") as fh:
+            root = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(root, dict) or not isinstance(root.get("users"), dict):
+        return {}
+    return {name: entry for name, entry in root["users"].items()
+            if isinstance(entry, dict)}
+
+
+def persist_panel_users(users):
+    """Atomically write the user store (mode 0600), mirroring
+    persist_settings. Raises OSError on failure."""
+    path = users_path()
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump({"version": 1, "users": users}, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, path)
+
+
+def _user_pos_int(data, field, errors, required_positive=True):
+    """Read an optional positive-int user field. Returns the value or
+    None (absent/cleared); appends to errors on a bad value."""
+    value = data.get(field)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        errors.append("%s must be an integer" % field)
+        return None
+    if required_positive and value <= 0:
+        errors.append("%s must be positive" % field)
+        return None
+    return value
+
+
+def validate_user_fields(data, for_create):
+    """Normalize + validate the per-user limit fields shared by the
+    create/update endpoints and backup restore. Returns (fields,
+    errors); fields uses Telemt API names and contains only the keys
+    the caller provided (PATCH semantics), with explicit None meaning
+    "clear". On create, absent limit fields stay absent."""
+    errors = []
+    fields = {}
+
+    secret = data.get("secret")
+    if secret is not None:
+        if not isinstance(secret, str) or not is_hex32(secret):
+            errors.append("secret must be exactly 32 hex characters")
+        else:
+            fields["secret"] = secret.lower()
+    elif for_create:
+        fields["secret"] = secrets.token_hex(16)
+
+    quota = _user_pos_int(data, "data_quota_bytes", errors)
+    if "data_quota_bytes" in data:
+        fields["data_quota_bytes"] = quota
+    period = data.get("quota_period")
+    if "quota_period" in data:
+        if period is not None and period not in _QUOTA_PERIODS:
+            errors.append("quota_period must be daily, weekly or monthly")
+            period = None
+        fields["quota_period"] = period
+    effective_quota = fields.get("data_quota_bytes", data.get("_current_quota"))
+    if fields.get("quota_period") is not None and not effective_quota:
+        errors.append("quota_period requires a positive data_quota_bytes")
+
+    expiry = data.get("expiration_rfc3339")
+    if "expiration_rfc3339" in data:
+        if expiry is not None and (not isinstance(expiry, str)
+                                   or not _EXPIRY_RE.match(expiry)):
+            errors.append("expiration_rfc3339 must be an RFC3339 timestamp")
+            expiry = None
+        fields["expiration_rfc3339"] = expiry
+
+    for field in ("max_tcp_conns", "max_unique_ips"):
+        value = _user_pos_int(data, field, errors)
+        if field in data:
+            fields[field] = value
+
+    rates = {}
+    for field in ("rate_limit_up_bps", "rate_limit_down_bps"):
+        value = data.get(field)
+        if field in data:
+            if value is not None:
+                if isinstance(value, bool) or not isinstance(value, int) \
+                        or value < 0 or value > _RATE_LIMIT_MAX:
+                    errors.append(
+                        "%s must be an integer in 0..%d" % (field, _RATE_LIMIT_MAX))
+                    value = None
+            rates[field] = value
+            fields[field] = value
+    if rates:
+        ups = rates.get("rate_limit_up_bps") or 0
+        downs = rates.get("rate_limit_down_bps") or 0
+        if "rate_limit_up_bps" in fields and "rate_limit_down_bps" in fields \
+                and fields["rate_limit_up_bps"] is not None \
+                and fields["rate_limit_down_bps"] is not None \
+                and ups == 0 and downs == 0:
+            errors.append("rate limits need at least one non-zero direction")
+
+    ad_tag = data.get("user_ad_tag")
+    if "user_ad_tag" in data:
+        if ad_tag is not None and (not isinstance(ad_tag, str)
+                                   or not is_hex32(ad_tag)):
+            errors.append("user_ad_tag must be exactly 32 hex characters")
+            ad_tag = None
+        fields["user_ad_tag"] = ad_tag.lower() if isinstance(ad_tag, str) else None
+
+    if "enabled" in data:
+        if not isinstance(data.get("enabled"), bool):
+            errors.append("enabled must be a boolean")
+        else:
+            fields["enabled"] = data["enabled"]
+    return fields, errors
+
+
+def validate_new_username(name, store):
+    """Create-time username rules: Telemt's alphabet, the reserved
+    core name, no collision with env EXTRA_SECRETS users (entrypoint
+    would refuse the merged config) and no duplicate in the store."""
+    if not isinstance(name, str) or not _USERNAME_RE.match(name or ""):
+        return "username must match [A-Za-z0-9_.-]{1,64}"
+    if name == "user":
+        return "username 'user' is reserved for the core secret"
+    if any(u["name"] == name for u in EXTRA_USERS):
+        return "username collides with an EXTRA_SECRETS user"
+    if name in store:
+        return "username already exists"
+    return None
+
+
+def user_store_entry(fields, existing=None):
+    """Merge validated API fields into a store entry (None clears a
+    limit). page_token is preserved/generated here, never via the API
+    payload."""
+    entry = dict(existing or {})
+    for key, value in fields.items():
+        if value is None:
+            entry.pop(key, None)
+        else:
+            entry[key] = value
+    # Telemt rejects a rate-limit pair with both directions at 0, and
+    # entrypoint.sh's emitter would quarantine the whole store over
+    # it — normalize a merged all-zero/absent pair away instead.
+    if not entry.get("rate_limit_up_bps") and not entry.get("rate_limit_down_bps"):
+        entry.pop("rate_limit_up_bps", None)
+        entry.pop("rate_limit_down_bps", None)
+    if not entry.get("page_token"):
+        entry["page_token"] = secrets.token_urlsafe(24)
+    return entry
+
+
+def find_user_by_token(token):
+    """Resolve a per-user page token to (username, entry) or
+    (None, None). Constant-time comparison per entry; the token is
+    the only credential the public page has, so it is long (192 bits)
+    and unguessable."""
+    if not token:
+        return None, None
+    for name, entry in load_panel_users().items():
+        stored = entry.get("page_token")
+        if stored and hmac.compare_digest(stored, token):
+            return name, entry
+    return None, None
+
+
+def telemt_users():
+    """GET /v1/users rows keyed by username, or None when the API is
+    unreachable. Rows are Telemt's UserInfo: limits, live counters and
+    derived links (the API never returns the secret itself)."""
+    status, data = _telemt_api_call("GET", "/v1/users")
+    if status != 200 or not isinstance(data, list):
+        return None
+    out = {}
+    for row in data:
+        if isinstance(row, dict) and row.get("username"):
+            out[row["username"]] = row
+    return out
+
+
+def telemt_quota_used():
+    """{username: used_bytes} from GET /v1/stats/users/quota (only
+    users with a positive quota appear), or {} when unavailable."""
+    status, data = _telemt_api_call("GET", "/v1/stats/users/quota")
+    if status != 200 or not isinstance(data, dict):
+        return {}
+    out = {}
+    for row in data.get("users") or []:
+        if isinstance(row, dict) and row.get("username") \
+                and isinstance(row.get("used_bytes"), (int, float)):
+            out[row["username"]] = row["used_bytes"]
+    return out
+
+
+def user_links_local(name, entry, eff):
+    """ee/dd links computed locally from a store entry's secret (the
+    fallback when the Control API is down; the API's own derived
+    links are preferred when available)."""
+    host, port = public_endpoint()
+    secret = entry.get("secret")
+    if not secret or not host or not port:
+        return {"ee": [], "dd": []}
+    domains = [eff["tls_domain"]] + list(eff["tls_domains"])
+    return {
+        "ee": [{"domain": d, "link": _ee_link(host, port, secret, d)}
+               for d in domains],
+        "dd": [_dd_link(host, port, secret)],
+    }
+
+
+def user_links_from_api(row):
+    """Normalize a UserInfo.links object ({tls: [...], secure: [...],
+    tls_domains: [{domain, link}]}) into the panel's {ee, dd} shape."""
+    links = row.get("links") or {}
+    ee = []
+    for link in links.get("tls") or []:
+        if isinstance(link, str):
+            ee.append({"domain": None, "link": link})
+    for item in links.get("tls_domains") or []:
+        if isinstance(item, dict) and item.get("link"):
+            ee.append({"domain": item.get("domain"), "link": item["link"]})
+    dd = [link for link in (links.get("secure") or [])
+          if isinstance(link, str)]
+    return {"ee": ee, "dd": dd}
+
+
 # --- traffic history (S5) ----------------------------------------------------
 
 def history_path():
@@ -723,9 +1033,227 @@ def _version_tuple(value):
         return None
 
 
+# --- panel 2FA / TOTP (v5) ---------------------------------------------------
+# Optional RFC 6238 TOTP second factor for the panel login, stdlib
+# only. Lessons carried from 3x-ui's TOTP implementation (audited for
+# this kit): strict base32 validation (an empty or malformed secret
+# once silently disabled 2FA there), replay protection via the last
+# accepted counter, and changing the secret requires disabling with
+# password + a current code first. State lives in panel-totp.json on
+# the data dir (mode 0600). Default is OFF: the login flow is
+# unchanged until the operator enables it in Settings. Recovery codes
+# are shown exactly once at enable time; only SHA-256 hashes persist.
+
+TOTP_FILE_NAME = "panel-totp.json"
+TOTP_PERIOD = 30
+TOTP_DIGITS = 6
+_B32_RE = re.compile(r"^[A-Z2-7]+=*$")
+
+
+def totp_path():
+    return os.path.join(data_dir(), TOTP_FILE_NAME)
+
+
+def totp_load():
+    try:
+        with open(totp_path(), "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def totp_save(state):
+    path = totp_path()
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, path)
+
+
+def totp_enabled():
+    state = totp_load()
+    return bool(state.get("enabled") and state.get("secret"))
+
+
+def _b32_decode(secret):
+    """Decode a base32 TOTP secret, or None when it is not valid
+    base32 (the strictness is the point — see the section header)."""
+    if not isinstance(secret, str):
+        return None
+    normalized = secret.strip().replace(" ", "").upper()
+    if not normalized or not _B32_RE.match(normalized):
+        return None
+    padded = normalized + "=" * (-len(normalized) % 8)
+    try:
+        raw = base64.b32decode(padded)
+    except (ValueError, binascii.Error):
+        return None
+    return raw or None
+
+
+def _totp_at(raw_secret, counter):
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(raw_secret, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) \
+        % (10 ** TOTP_DIGITS)
+    return "%0*d" % (TOTP_DIGITS, code)
+
+
+def totp_code(secret, at=None):
+    """The current TOTP code for a base32 secret (setup preview)."""
+    raw = _b32_decode(secret)
+    if raw is None:
+        return None
+    counter = int((at if at is not None else time.time()) // TOTP_PERIOD)
+    return _totp_at(raw, counter)
+
+
+def totp_verify(secret, code, state=None, at=None):
+    """Verify a code with a ±1 step window and replay protection: a
+    counter that was already accepted (or an older one) never
+    verifies twice. On success the accepted counter is recorded into
+    `state` (the caller persists it). Returns True/False."""
+    raw = _b32_decode(secret)
+    if raw is None or not isinstance(code, str):
+        return False
+    code = code.strip()
+    if not re.fullmatch(r"\d{%d}" % TOTP_DIGITS, code):
+        return False
+    now = int((at if at is not None else time.time()) // TOTP_PERIOD)
+    last = -1
+    if isinstance(state, dict):
+        try:
+            last = int(state.get("last_counter", -1))
+        except (TypeError, ValueError):
+            last = -1
+    for counter in (now - 1, now, now + 1):
+        if counter <= last or counter < 0:
+            continue
+        if hmac.compare_digest(_totp_at(raw, counter), code):
+            if isinstance(state, dict):
+                state["last_counter"] = counter
+            return True
+    return False
+
+
+def _recovery_code_hash(code):
+    normalized = re.sub(r"[^0-9a-z]", "", code.lower())
+    return hashlib.sha256(normalized.encode("ascii")).hexdigest()
+
+
+def totp_use_recovery_code(state, code):
+    """Consume a one-time recovery code: True when it matched a stored
+    hash (the hash is removed — single use)."""
+    if not isinstance(code, str):
+        return False
+    digest = _recovery_code_hash(code)
+    hashes = state.get("recovery_hashes") or []
+    for i, stored in enumerate(hashes):
+        if isinstance(stored, str) and hmac.compare_digest(stored, digest):
+            del hashes[i]
+            state["recovery_hashes"] = hashes
+            return True
+    return False
+
+
+def totp_new_secret():
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def totp_otpauth_uri(secret, account):
+    label = urllib.parse.quote("MeowStable:%s" % account, safe="")
+    return ("otpauth://totp/%s?secret=%s&issuer=MeowStable&digits=%d&period=%d"
+            % (label, secret, TOTP_DIGITS, TOTP_PERIOD))
+
+
+# --- encrypted backup / restore (v5) ------------------------------------------
+# POST /panel/api/backup/export produces a passphrase-encrypted JSON
+# envelope; import reverses it. The scheme is documented honestly —
+# it is a stdlib construction, NOT a vetted AEAD:
+#   key        = PBKDF2-HMAC-SHA256(passphrase, salt, 200k rounds, 32B)
+#   keystream  = HMAC-SHA256(key, nonce || counter_u64be) blocks, XORed
+#   tag        = HMAC-SHA256(key, "meowstable-backup-v1" || nonce || ct)
+# The tag is verified (constant-time) BEFORE decryption, so a wrong
+# passphrase or any tampering fails closed. The plaintext carries the
+# panel settings, the panel-managed users (secrets and page tokens
+# included) and the core USER_SECRET — everything a panic rebuild
+# needs; that is exactly why the envelope is encrypted and why the UI
+# enforces a >= 10 character passphrase.
+
+BACKUP_APP = "meowstable-backup"
+BACKUP_KDF_ROUNDS = 200000
+
+
+def _backup_key(passphrase, salt, rounds):
+    return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"),
+                               salt, rounds, dklen=32)
+
+
+def _backup_keystream(key, nonce, length):
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        out.extend(hmac.new(key, nonce + struct.pack(">Q", counter),
+                            hashlib.sha256).digest())
+        counter += 1
+    return bytes(out[:length])
+
+
+def backup_encrypt(plaintext, passphrase):
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(16)
+    key = _backup_key(passphrase, salt, BACKUP_KDF_ROUNDS)
+    stream = _backup_keystream(key, nonce, len(plaintext))
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+    tag = hmac.new(key, b"meowstable-backup-v1" + nonce + ciphertext,
+                   hashlib.sha256).hexdigest()
+    return {
+        "app": BACKUP_APP,
+        "version": 1,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "kdf": {"name": "PBKDF2-HMAC-SHA256", "rounds": BACKUP_KDF_ROUNDS,
+                "salt": base64.b64encode(salt).decode("ascii")},
+        "cipher": {"name": "HMAC-SHA256-CTR-XOR (stdlib construction)",
+                   "nonce": base64.b64encode(nonce).decode("ascii"),
+                   "tag": tag,
+                   "data": base64.b64encode(ciphertext).decode("ascii")},
+    }
+
+
+def backup_decrypt(envelope, passphrase):
+    """Plaintext bytes, or None for a malformed envelope, a wrong
+    passphrase or a tampered ciphertext (all fail closed)."""
+    if not isinstance(envelope, dict) or envelope.get("app") != BACKUP_APP:
+        return None
+    try:
+        kdf = envelope["kdf"]
+        cipher = envelope["cipher"]
+        salt = base64.b64decode(kdf["salt"])
+        rounds = int(kdf["rounds"])
+        nonce = base64.b64decode(cipher["nonce"])
+        ciphertext = base64.b64decode(cipher["data"])
+        tag = cipher["tag"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if rounds <= 0 or rounds > 5000000 or not isinstance(tag, str):
+        return None
+    key = _backup_key(passphrase, salt, rounds)
+    expected = hmac.new(key, b"meowstable-backup-v1" + nonce + ciphertext,
+                        hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, tag):
+        return None
+    stream = _backup_keystream(key, nonce, len(ciphertext))
+    return bytes(a ^ b for a, b in zip(ciphertext, stream))
+
+
 # --- sessions --------------------------------------------------------------
 _sessions = {}            # token -> expiry epoch
 _login_fails = {}         # ip -> [epoch, ...]
+_preauth = {}             # v5: pre-TOTP token -> expiry epoch
 _state_lock = threading.Lock()
 
 
@@ -771,6 +1299,8 @@ def _sweep_state():
                 _login_fails[ip] = recent
             else:
                 _login_fails.pop(ip, None)
+        for token in [t for t, exp in _preauth.items() if exp <= now]:
+            _preauth.pop(token, None)
 
 
 def load_ui():
@@ -782,6 +1312,150 @@ def load_ui():
 
 
 PANEL_UI_HTML = load_ui()
+
+
+def _extract_qr_js():
+    """Slice the embedded qrcode-generator library out of the panel
+    UI so the public per-user page can draw QR codes with the exact
+    same audited code — no second copy to maintain, no CDN. Returns
+    "" when the markers are not found (the page then skips QR)."""
+    if not PANEL_UI_HTML:
+        return ""
+    try:
+        text = PANEL_UI_HTML.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    start_marker = "var qrcode=function(){"
+    end_marker = "((function(){return qrcode}));"
+    start = text.find(start_marker)
+    end = text.find(end_marker)
+    if start < 0 or end < 0 or end <= start:
+        return ""
+    return text[start:end + len(end_marker)]
+
+
+USER_PAGE_QR_JS = _extract_qr_js()
+
+USER_PAGE_404_HTML = """<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>یافت نشد</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;
+background:#020409;color:#f2f6ff;font-family:Tahoma,Vazirmatn,sans-serif}
+.card{background:rgba(13,20,38,.85);border:1px solid rgba(148,184,255,.14);
+border-radius:16px;padding:28px;max-width:420px;text-align:center}
+p{color:#a9b8d8;line-height:1.9}</style></head>
+<body><div class="card"><h1>این لینک معتبر نیست</h1>
+<p>لینک کاربر پیدا نشد یا عوض شده است. از مدیر سرویس لینک تازه بگیرید.</p>
+</div></body></html>"""
+
+
+def _fmt_bytes(n):
+    if n is None:
+        return "—"
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "—"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or unit == "TB":
+            return ("%.0f %s" if n == int(n) else "%.1f %s") % (n, unit)
+        n /= 1024.0
+    return "—"
+
+
+def render_user_page(view, support_handle):
+    """The public per-user page (v5): link + QR + quota remaining +
+    expiry for exactly one user. Served only via the unguessable
+    page token; contains NO admin data — no other users, no settings,
+    no core secret. All dynamic values are HTML-escaped."""
+    import html as _html
+
+    def esc(value):
+        return _html.escape(str(value), quote=True)
+
+    name = esc(view["username"])
+    ee = view["links"]["ee"][0]["link"] if view["links"]["ee"] else ""
+    dd = view["links"]["dd"][0] if view["links"]["dd"] else ""
+    quota = view.get("data_quota_bytes")
+    used = view.get("used_bytes")
+    remaining = view.get("quota_remaining_bytes")
+    if quota:
+        pct = 0
+        if used is not None:
+            pct = max(0, min(100, round(100 * used / quota)))
+        quota_html = (
+            '<div class="quota"><div class="qrow"><span>حجم کل</span><b>%s</b></div>'
+            '<div class="qrow"><span>مصرف‌شده</span><b>%s</b></div>'
+            '<div class="qrow"><span>باقی‌مانده</span><b>%s</b></div>'
+            '<div class="bar"><i style="width:%d%%"></i></div></div>'
+            % (esc(_fmt_bytes(quota)), esc(_fmt_bytes(used)),
+               esc(_fmt_bytes(remaining)), pct))
+    else:
+        quota_html = '<p class="muted">برای این کاربر سقف حجم تعیین نشده است.</p>'
+    expiry = view.get("expiration_rfc3339")
+    expiry_html = ('<div class="qrow"><span>انقضا</span><b dir="ltr">%s</b></div>'
+                   % esc(expiry[:10])) if expiry else ""
+    if not view.get("enabled", True):
+        state_html = '<p class="warn">این کاربر در حال حاضر غیرفعال است.</p>'
+    else:
+        state_html = ""
+    support_html = ""
+    if support_handle:
+        handle = support_handle if support_handle.startswith("@") \
+            else "@" + support_handle
+        support_html = ('<p class="muted">پشتیبانی: <a href="https://t.me/%s">%s</a></p>'
+                        % (esc(handle.lstrip("@")), esc(handle)))
+    qr_script = ""
+    if USER_PAGE_QR_JS and ee:
+        qr_script = ("<script>" + USER_PAGE_QR_JS + "</script>"
+                     "<script>(function(){try{var q=qrcode(0,'M');"
+                     "q.addData(" + json.dumps(ee).replace("</", "<\\/") + ");q.make();"
+                     "document.getElementById('qr').innerHTML=q.createSvgTag({cellSize:4,margin:8,scalable:true});"
+                     "}catch(e){}})();</script>")
+    return """<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>لینک اتصال — %(name)s</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:18px;
+background:radial-gradient(60rem 30rem at 85%% -10%%,rgba(45,212,191,.14),transparent 60%%),
+radial-gradient(50rem 26rem at -10%% 110%%,rgba(56,132,255,.16),transparent 60%%),#020409;
+color:#f2f6ff;font-family:Tahoma,Vazirmatn,system-ui,sans-serif}
+.card{background:rgba(13,20,38,.85);border:1px solid rgba(148,184,255,.14);
+border-radius:18px;padding:26px;max-width:460px;width:100%%}
+h1{font-size:20px;margin:0 0 4px}.muted{color:#a9b8d8;line-height:1.9}
+.warn{color:#fda4af}.linkbox{background:rgba(2,4,9,.55);border:1px solid rgba(148,184,255,.14);
+border-radius:12px;padding:10px;word-break:break-all;font-size:12px;direction:ltr;text-align:left}
+button{background:#2dd4bf;color:#04211c;border:0;border-radius:10px;padding:10px 16px;
+font-weight:700;cursor:pointer;margin-top:10px;min-height:44px}
+button.ghost{background:rgba(13,20,38,.6);color:#f2f6ff;border:1px solid rgba(148,184,255,.25)}
+.qrow{display:flex;justify-content:space-between;padding:4px 0;color:#a9b8d8}
+.qrow b{color:#f2f6ff}.bar{height:10px;border-radius:99px;background:rgba(148,184,255,.15);overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%%;background:#2dd4bf}
+#qr{background:#fff;border-radius:12px;padding:6px;margin:14px auto;width:fit-content}
+#qr svg{display:block}a{color:#2dd4bf}
+</style></head>
+<body><div class="card">
+<h1>لینک اتصال شما</h1>
+<p class="muted">کاربر: <b style="color:#f2f6ff">%(name)s</b></p>
+%(state)s%(quota)s%(expiry)s
+<p class="muted">لینک امن (FakeTLS / ee) — روی دکمه بزنید تا در تلگرام باز شود، یا کپی کنید:</p>
+<div class="linkbox" id="ee">%(ee)s</div>
+<button onclick="location.href=document.getElementById('ee').textContent.trim()">باز کردن در تلگرام</button>
+<button class="ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('ee').textContent.trim())">کپی لینک ee</button>
+<div id="qr"></div>
+<p class="muted">لینک dd (بدون FakeTLS):</p>
+<div class="linkbox" id="dd">%(dd)s</div>
+<button class="ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('dd').textContent.trim())">کپی لینک dd</button>
+%(support)s
+</div>%(qr)s</body></html>""" % {
+        "name": name, "state": state_html, "quota": quota_html,
+        "expiry": expiry_html, "ee": esc(ee), "dd": esc(dd),
+        "support": support_html, "qr": qr_script,
+    }
 
 
 def load_decoy():
@@ -965,12 +1639,65 @@ class PanelHandler(BaseHTTPRequestHandler):
             login_failed(ip)
             self._send_json(401, {"error": "wrong password"})
             return
+        if totp_enabled():
+            # v5: password is only the first factor. Hand back a
+            # short-lived pre-auth token; the session is minted by
+            # /panel/api/login/totp after a valid code (or recovery
+            # code). No cookie is set here.
+            preauth = secrets.token_urlsafe(32)
+            with _state_lock:
+                _preauth[preauth] = time.time() + 300
+            self._send_json(200, {"ok": True, "totp_required": True,
+                                  "preauth": preauth})
+            return
+        self._start_session(ip)
+
+    def _start_session(self, ip):
         token = secrets.token_urlsafe(32)
         with _state_lock:
             _sessions[token] = time.time() + SESSION_TTL
             _login_fails.pop(ip, None)
         self._send_json(200, {"ok": True},
                         [("Set-Cookie", self._session_cookie(token, SESSION_TTL))])
+
+    def _api_login_totp(self):
+        """Second login step (v5): exchange a pre-auth token + a TOTP
+        or recovery code for a real session. Rate-limited with the
+        same per-IP failure budget as the password step."""
+        if not PANEL_PASSWORD:
+            self._send_json(503, {"error": "panel disabled: PANEL_PASSWORD is not set"})
+            return
+        ip = self.client_address[0]
+        if login_rate_limited(ip):
+            self._send_json(429, {"error": "too many failed attempts; try again later"})
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        preauth = data.get("preauth", "")
+        code = data.get("code", "")
+        with _state_lock:
+            expiry = _preauth.get(preauth) if isinstance(preauth, str) else None
+            if expiry is not None and expiry >= time.time():
+                _preauth.pop(preauth, None)
+                valid_preauth = True
+            else:
+                valid_preauth = False
+        state = totp_load()
+        ok = False
+        if valid_preauth and state.get("enabled") and state.get("secret") \
+                and isinstance(code, str):
+            if totp_verify(state["secret"], code, state):
+                totp_save(state)
+                ok = True
+            elif totp_use_recovery_code(state, code):
+                totp_save(state)
+                ok = True
+        if not ok:
+            login_failed(ip)
+            self._send_json(401, {"error": "invalid code or expired login step"})
+            return
+        self._start_session(ip)
 
     def _session_cookie(self, value, max_age):
         # Secure is set when the edge says the client leg is HTTPS
@@ -1022,7 +1749,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 "unknown_sni_mask": bool(eff["unknown_sni_mask"]),
                 "sponsor_ready": bool(eff["sponsor_enabled"] and eff["ad_tag"]),
                 "settings_pending": bool(eff["restart_required"]),
+                "totp_enabled": totp_enabled(),
             },
+            "panel_users_count": len(load_panel_users()),
             # "api" = numbers below come from Telemt's Control API;
             # "probe" = API unreachable, only the TCP probe ran and the
             # stat fields are null. The UI labels the two honestly.
@@ -1068,7 +1797,469 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _api_links(self):
         if not self._require_auth():
             return
-        self._send_json(200, build_links(effective_settings()))
+        payload = build_links(effective_settings())
+        # The plain core secret, for the setup wizard's @MTProxybot
+        # registration copy buttons. This response is session-gated
+        # and the ee/dd links in it already embed the same secret,
+        # so nothing new is exposed.
+        payload["core_secret"] = USER_SECRET
+        self._send_json(200, payload)
+
+    # -- per-user management (v5) ----------------------------------------------
+    def _user_view(self, name, entry, row, used, eff):
+        """One user object for the admin list: store fields (managed
+        users) merged over engine fields, live counters, and links
+        (engine-derived when the API is up, locally computed
+        otherwise)."""
+        managed = entry is not None
+        merged = dict(entry or {})
+        if row is not None:
+            for key in ("enabled", "data_quota_bytes", "quota_period",
+                        "expiration_rfc3339", "max_tcp_conns",
+                        "max_unique_ips", "user_ad_tag",
+                        "rate_limit_up_bps", "rate_limit_down_bps"):
+                if key not in merged and row.get(key) is not None:
+                    merged[key] = row[key]
+            links = user_links_from_api(row)
+            total = row.get("total_octets")
+            conns = row.get("current_connections")
+            active_ips = row.get("active_unique_ips")
+        else:
+            links = user_links_local(name, merged, eff) if managed \
+                else {"ee": [], "dd": []}
+            total = None
+            conns = None
+            active_ips = None
+        quota = merged.get("data_quota_bytes")
+        remaining = None
+        if isinstance(quota, (int, float)) and quota:
+            remaining = max(0, quota - (used or 0))
+        return {
+            "username": name,
+            "managed": managed,
+            "is_core": name == "user",
+            "secret": merged.get("secret") if managed else None,
+            "enabled": merged.get("enabled", True) is not False,
+            "data_quota_bytes": quota,
+            "quota_period": merged.get("quota_period"),
+            "expiration_rfc3339": merged.get("expiration_rfc3339"),
+            "max_tcp_conns": merged.get("max_tcp_conns"),
+            "max_unique_ips": merged.get("max_unique_ips"),
+            "rate_limit_up_bps": merged.get("rate_limit_up_bps"),
+            "rate_limit_down_bps": merged.get("rate_limit_down_bps"),
+            "user_ad_tag": merged.get("user_ad_tag"),
+            "used_bytes": used,
+            "quota_remaining_bytes": remaining,
+            "total_octets": total,
+            "current_connections": conns,
+            "active_unique_ips": active_ips,
+            "links": links,
+            "page_path": ("/u/" + entry["page_token"])
+                         if managed and entry.get("page_token") else None,
+        }
+
+    def _api_users_list(self):
+        if not self._require_auth():
+            return
+        eff = effective_settings()
+        store = load_panel_users()
+        rows = telemt_users()
+        used_map = telemt_quota_used()
+        out = []
+        seen = set()
+        if rows:
+            for name in rows:
+                row = rows[name]
+                used = used_map.get(name, row.get("total_octets"))
+                out.append(self._user_view(name, store.get(name), row, used, eff))
+                seen.add(name)
+        for name in store:
+            if name not in seen:
+                out.append(self._user_view(name, store[name], None,
+                                           used_map.get(name), eff))
+        out.sort(key=lambda u: (not u["is_core"], u["username"]))
+        self._send_json(200, {"users": out, "api_available": rows is not None})
+
+    def _api_user_create(self):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        store = load_panel_users()
+        name = data.get("username")
+        problem = validate_new_username(name, store)
+        if problem:
+            self._send_json(400, {"error": problem})
+            return
+        fields, errors = validate_user_fields(data, for_create=True)
+        if errors:
+            self._send_json(400, {"error": "; ".join(errors)})
+            return
+        entry = user_store_entry(fields)
+        api_body = {"username": name}
+        api_body.update({k: v for k, v in entry.items() if k != "page_token"})
+        status, resp = _telemt_api_call("POST", "/v1/users", api_body)
+        api_ok = status in (200, 201, 202) and resp is not None
+        if api_ok and isinstance(resp, dict) and is_hex32(resp.get("secret") or ""):
+            entry["secret"] = resp["secret"].lower()
+        store[name] = entry
+        try:
+            persist_panel_users(store)
+        except OSError:
+            self._send_json(500, {"error": "could not write the users file"})
+            return
+        self._send_json(200, {
+            "ok": True,
+            "applied_via": "api" if api_ok else "file",
+            "restart_required": not api_ok,
+            "user": self._user_view(name, entry, None, None, effective_settings()),
+        })
+
+    def _api_user_update(self, name):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        store = load_panel_users()
+        existing = store.get(name)
+        if existing is None:
+            self._send_json(404, {"error": "not a panel-managed user"})
+            return
+        data = dict(data)
+        data["_current_quota"] = existing.get("data_quota_bytes")
+        fields, errors = validate_user_fields(data, for_create=False)
+        if errors:
+            self._send_json(400, {"error": "; ".join(errors)})
+            return
+        quoted = urllib.parse.quote(name, safe="")
+        api_ok = True
+        if "secret" in fields:
+            # A secret change is a rotation on the engine.
+            status, resp = _telemt_api_call(
+                "POST", "/v1/users/%s/rotate-secret" % quoted,
+                {"secret": fields["secret"]})
+            api_ok = status in (200, 201, 202) and resp is not None
+        patch = {k: v for k, v in fields.items() if k != "secret"}
+        if patch:
+            status, resp = _telemt_api_call("PATCH", "/v1/users/%s" % quoted, patch)
+            api_ok = api_ok and status in (200, 201, 202) and resp is not None
+        entry = user_store_entry(fields, existing)
+        store[name] = entry
+        try:
+            persist_panel_users(store)
+        except OSError:
+            self._send_json(500, {"error": "could not write the users file"})
+            return
+        self._send_json(200, {
+            "ok": True,
+            "applied_via": "api" if api_ok else "file",
+            "restart_required": not api_ok,
+            "user": self._user_view(name, entry, None, None, effective_settings()),
+        })
+
+    def _api_user_action(self, name, action):
+        if not self._require_auth():
+            return
+        store = load_panel_users()
+        if name not in store:
+            self._send_json(404, {"error": "not a panel-managed user"})
+            return
+        quoted = urllib.parse.quote(name, safe="")
+        if action == "delete":
+            status, resp = _telemt_api_call("DELETE", "/v1/users/%s" % quoted)
+            api_ok = status in (200, 202, 204, 404)
+            del store[name]
+            try:
+                persist_panel_users(store)
+            except OSError:
+                self._send_json(500, {"error": "could not write the users file"})
+                return
+            self._send_json(200, {"ok": True,
+                                  "applied_via": "api" if api_ok else "file",
+                                  "restart_required": not api_ok})
+            return
+        if action == "rotate":
+            data = self._json_body()
+            if data is None:
+                return
+            chosen = data.get("secret")
+            if chosen is not None and (not isinstance(chosen, str)
+                                       or not is_hex32(chosen)):
+                self._send_json(400, {"error": "secret must be exactly 32 hex characters"})
+                return
+            body = {"secret": chosen.lower()} if chosen else {}
+            status, resp = _telemt_api_call(
+                "POST", "/v1/users/%s/rotate-secret" % quoted, body)
+            api_ok = status in (200, 201, 202) and resp is not None
+            new_secret = None
+            if api_ok and isinstance(resp, dict) and is_hex32(resp.get("secret") or ""):
+                new_secret = resp["secret"].lower()
+            if new_secret is None:
+                new_secret = chosen.lower() if chosen else secrets.token_hex(16)
+            store[name] = user_store_entry({"secret": new_secret}, store[name])
+            try:
+                persist_panel_users(store)
+            except OSError:
+                self._send_json(500, {"error": "could not write the users file"})
+                return
+            self._send_json(200, {"ok": True, "secret": new_secret,
+                                  "applied_via": "api" if api_ok else "file",
+                                  "restart_required": not api_ok})
+            return
+        if action in ("enable", "disable", "reset-quota"):
+            status, resp = _telemt_api_call(
+                "POST", "/v1/users/%s/%s" % (quoted, action))
+            api_ok = status in (200, 201, 202) and resp is not None
+            if action in ("enable", "disable"):
+                store[name] = user_store_entry(
+                    {"enabled": action == "enable"}, store[name])
+                try:
+                    persist_panel_users(store)
+                except OSError:
+                    self._send_json(500, {"error": "could not write the users file"})
+                    return
+            self._send_json(200, {"ok": True,
+                                  "applied_via": "api" if api_ok else "file",
+                                  "restart_required": not api_ok})
+            return
+        self._send_json(404, {"error": "unknown user action"})
+
+    def _api_user_page_rotate(self, name):
+        """Mint a fresh page token for a managed user (the old /u/
+        link dies immediately)."""
+        if not self._require_auth():
+            return
+        store = load_panel_users()
+        if name not in store:
+            self._send_json(404, {"error": "not a panel-managed user"})
+            return
+        entry = dict(store[name])
+        entry["page_token"] = secrets.token_urlsafe(24)
+        store[name] = entry
+        try:
+            persist_panel_users(store)
+        except OSError:
+            self._send_json(500, {"error": "could not write the users file"})
+            return
+        self._send_json(200, {"ok": True, "page_path": "/u/" + entry["page_token"]})
+
+    # -- panel 2FA (v5) ---------------------------------------------------------
+    def _api_totp_get(self):
+        if not self._require_auth():
+            return
+        state = totp_load()
+        self._send_json(200, {
+            "enabled": bool(state.get("enabled") and state.get("secret")),
+            "pending": bool(state.get("pending_secret")),
+            "recovery_codes_left": len(state.get("recovery_hashes") or []),
+        })
+
+    def _api_totp_setup(self):
+        if not self._require_auth():
+            return
+        state = totp_load()
+        if state.get("enabled"):
+            self._send_json(400, {"error": "2FA is already enabled; disable it first to change the secret"})
+            return
+        secret = totp_new_secret()
+        state["pending_secret"] = secret
+        try:
+            totp_save(state)
+        except OSError:
+            self._send_json(500, {"error": "could not write the 2FA state"})
+            return
+        self._send_json(200, {"secret": secret,
+                              "otpauth_uri": totp_otpauth_uri(secret, "panel")})
+
+    def _api_totp_enable(self):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        state = totp_load()
+        pending = state.get("pending_secret")
+        if not pending:
+            self._send_json(400, {"error": "start setup first"})
+            return
+        if not totp_verify(pending, data.get("code", ""), state):
+            self._send_json(401, {"error": "code does not match; check the authenticator clock"})
+            return
+        codes = ["%s-%s" % (secrets.token_hex(3), secrets.token_hex(3))
+                 for _ in range(8)]
+        state["enabled"] = True
+        state["secret"] = pending
+        state.pop("pending_secret", None)
+        state["recovery_hashes"] = [_recovery_code_hash(c) for c in codes]
+        try:
+            totp_save(state)
+        except OSError:
+            self._send_json(500, {"error": "could not write the 2FA state"})
+            return
+        self._send_json(200, {"ok": True, "recovery_codes": codes})
+
+    def _api_totp_disable(self):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        password = data.get("password", "")
+        if not isinstance(password, str) or not hmac.compare_digest(
+                password.encode("utf-8"), PANEL_PASSWORD.encode("utf-8")):
+            self._send_json(401, {"error": "wrong password"})
+            return
+        state = totp_load()
+        code = data.get("code", "")
+        ok = totp_verify(state.get("secret", ""), code, state) \
+            or totp_use_recovery_code(state, code)
+        if not ok:
+            self._send_json(401, {"error": "invalid code"})
+            return
+        try:
+            os.unlink(totp_path())
+        except OSError:
+            totp_save({})
+        self._send_json(200, {"ok": True})
+
+    # -- encrypted backup / restore (v5) -----------------------------------------
+    _BACKUP_SETTINGS_KEYS = ("sponsor_enabled", "ad_tag", "tls_domain",
+                             "tls_domains", "web_enabled", "web_fqdn",
+                             "unknown_sni_mask", "support_handle",
+                             "promotion_done", "sponsor_tested")
+
+    def _api_backup_export(self):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        passphrase = data.get("passphrase", "")
+        if not isinstance(passphrase, str) or len(passphrase) < 10:
+            self._send_json(400, {"error": "passphrase must be at least 10 characters"})
+            return
+        eff = effective_settings()
+        host, port = public_endpoint()
+        bundle = {
+            "app": "meowstable-backup-plaintext",
+            "version": 1,
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "telemt_version": TELEMT_VERSION,
+            "settings": {k: eff[k] for k in self._BACKUP_SETTINGS_KEYS},
+            "users": load_panel_users(),
+            "core_secret": USER_SECRET,
+            "landing": {
+                "public_host": host, "public_port": port,
+                "tls_domain": eff["tls_domain"],
+                "tls_domains": list(eff["tls_domains"]),
+                "web_fqdn": eff["web_fqdn"],
+                "support_handle": eff["support_handle"],
+            },
+        }
+        envelope = backup_encrypt(
+            json.dumps(bundle, indent=1, sort_keys=True).encode("utf-8"),
+            passphrase)
+        body = (json.dumps(envelope, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        self._send(200, body, "application/json; charset=utf-8", [
+            ("Content-Disposition",
+             'attachment; filename="meowstable-backup.json"'),
+            ("Cache-Control", "no-store"),
+        ])
+
+    def _api_backup_import(self):
+        if not self._require_auth():
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        passphrase = data.get("passphrase", "")
+        envelope = data.get("bundle")
+        if not isinstance(passphrase, str) or not isinstance(envelope, dict):
+            self._send_json(400, {"error": "passphrase and bundle are required"})
+            return
+        plaintext = backup_decrypt(envelope, passphrase)
+        if plaintext is None:
+            self._send_json(400, {"error": "cannot decrypt the backup (wrong passphrase or damaged file)"})
+            return
+        try:
+            bundle = json.loads(plaintext.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(400, {"error": "backup plaintext is not valid JSON"})
+            return
+        if not isinstance(bundle, dict) \
+                or bundle.get("app") != "meowstable-backup-plaintext" \
+                or not isinstance(bundle.get("settings"), dict) \
+                or not isinstance(bundle.get("users"), dict):
+            self._send_json(400, {"error": "backup structure is not recognized"})
+            return
+        settings_clean, errors = validate_settings(bundle["settings"])
+        if errors:
+            self._send_json(400, {"error": "backup settings invalid: " + "; ".join(errors)})
+            return
+        store = {}
+        for name, entry in bundle["users"].items():
+            problem = validate_new_username(name, store)
+            if problem:
+                self._send_json(400, {"error": "backup user %r: %s" % (name, problem)})
+                return
+            if not isinstance(entry, dict):
+                self._send_json(400, {"error": "backup user %r is malformed" % name})
+                return
+            fields, errors = validate_user_fields(entry, for_create=True)
+            if errors:
+                self._send_json(400, {"error": "backup user %r: %s" % (name, "; ".join(errors))})
+                return
+            if is_hex32(entry.get("secret") or ""):
+                fields["secret"] = entry["secret"].lower()
+            restored = user_store_entry(fields)
+            if isinstance(entry.get("page_token"), str) and entry["page_token"]:
+                restored["page_token"] = entry["page_token"]
+            store[name] = restored
+        try:
+            persist_settings(settings_clean)
+            persist_panel_users(store)
+        except OSError:
+            self._send_json(500, {"error": "could not write the restored state"})
+            return
+        # Best-effort live sync: re-create the users on the engine and
+        # reload for the settings. Anything that fails is already in
+        # the files and applies at the next restart.
+        synced = 0
+        for name, entry in store.items():
+            body = {"username": name}
+            body.update({k: v for k, v in entry.items() if k != "page_token"})
+            status, resp = _telemt_api_call("POST", "/v1/users", body)
+            if status in (200, 201, 202) and resp is not None:
+                synced += 1
+        reloaded = telemt_api_reload()
+        self._send_json(200, {
+            "ok": True,
+            "users_restored": len(store),
+            "users_synced_live": synced,
+            "settings_applied_via": "reload" if reloaded else None,
+            "restart_required": (not reloaded) or synced != len(store),
+            "core_secret_in_backup": bool(bundle.get("core_secret")),
+        })
+
+    # -- public per-user page (v5) ------------------------------------------------
+    def _user_page(self, token):
+        name, entry = find_user_by_token(token)
+        if name is None:
+            self._send(404, USER_PAGE_404_HTML.encode("utf-8"),
+                       "text/html; charset=utf-8")
+            return
+        eff = effective_settings()
+        rows = telemt_users()
+        row = rows.get(name) if rows else None
+        used = telemt_quota_used().get(name)
+        if used is None and row is not None:
+            used = row.get("total_octets")
+        view = self._user_view(name, entry, row, used, eff)
+        body = render_user_page(view, eff["support_handle"]).encode("utf-8")
+        self._send(200, body, "text/html; charset=utf-8",
+                   [("Cache-Control", "no-store")])
 
     # -- deep health + doctor + history ---------------------------------------
     def _health_deep(self):
@@ -1280,8 +2471,17 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path in ("/panel", "/panel/"):
             self._serve_panel()
             return
+        if path.startswith("/u/") and self.command in ("GET", "HEAD"):
+            # Public per-user page (v5): the unguessable token in the
+            # path is the only credential; checked BEFORE the decoy/
+            # relay fallthrough so it works with WEB on or off.
+            self._user_page(path[3:].split("/", 1)[0])
+            return
         if path == "/panel/api/login" and self.command == "POST":
             self._api_login()
+            return
+        if path == "/panel/api/login/totp" and self.command == "POST":
+            self._api_login_totp()
             return
         if path == "/panel/api/logout" and self.command == "POST":
             self._api_logout()
@@ -1312,6 +2512,45 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if path == "/panel/api/history" and self.command == "GET":
             self._api_history()
+            return
+        if path == "/panel/api/users" and self.command == "GET":
+            self._api_users_list()
+            return
+        if path == "/panel/api/users" and self.command == "POST":
+            self._api_user_create()
+            return
+        if path.startswith("/panel/api/users/"):
+            rest = path[len("/panel/api/users/"):]
+            parts = [p for p in rest.split("/") if p]
+            if len(parts) == 1 and self.command == "PATCH":
+                self._api_user_update(urllib.parse.unquote(parts[0]))
+                return
+            if len(parts) == 2 and self.command == "POST" \
+                    and parts[1] in ("rotate", "enable", "disable",
+                                     "reset-quota", "delete"):
+                self._api_user_action(urllib.parse.unquote(parts[0]), parts[1])
+                return
+            if len(parts) == 2 and self.command == "POST" \
+                    and parts[1] == "page-token":
+                self._api_user_page_rotate(urllib.parse.unquote(parts[0]))
+                return
+        if path == "/panel/api/totp" and self.command == "GET":
+            self._api_totp_get()
+            return
+        if path == "/panel/api/totp/setup" and self.command == "POST":
+            self._api_totp_setup()
+            return
+        if path == "/panel/api/totp/enable" and self.command == "POST":
+            self._api_totp_enable()
+            return
+        if path == "/panel/api/totp/disable" and self.command == "POST":
+            self._api_totp_disable()
+            return
+        if path == "/panel/api/backup/export" and self.command == "POST":
+            self._api_backup_export()
+            return
+        if path == "/panel/api/backup/import" and self.command == "POST":
+            self._api_backup_import()
             return
         if path.startswith("/panel/api/") or path.startswith("/panel"):
             self._send_json(404, {"error": "not found"})
@@ -1372,6 +2611,7 @@ class PanelHandler(BaseHTTPRequestHandler):
     do_POST = _handle
     do_PUT = _handle
     do_DELETE = _handle
+    do_PATCH = _handle
 
 
 # Set by main(): whether the loopback decoy origin is serving. The

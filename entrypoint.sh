@@ -48,19 +48,32 @@
 set -eu
 
 # ---------------------------------------------------------------------------
-# PINNED UPSTREAM — bump these two lines to upgrade Telemt.
-# TELEMT_SHA256 is the sha256 of the release tarball for YOUR architecture.
-# Upstream (github.com/telemt/telemt) publishes no checksum file, so this
-# ships empty: the download is then accepted with a loud warning. After a
-# first trusted download, pin the printed sha256 here.
+# PINNED UPSTREAM — bump the version line to upgrade Telemt.
+# Upstream (github.com/telemt/telemt) publishes no checksum file, so the
+# sha256 values below were computed by the kit maintainers from the
+# official 3.5.17 release assets on 2026-12-09 (URLs:
+# https://github.com/telemt/telemt/releases/download/3.5.17/<asset>).
+# The x86_64-linux-gnu asset was additionally verified by executing the
+# extracted binary ("telemt 3.5.17"). The download is verified against
+# the pin for the asset being downloaded; TELEMT_SHA256 (env) overrides
+# the built-in pin for that asset. REQUIRE_SHA=1 stays opt-in: it turns
+# a *missing* pin into a hard boot failure instead of a warning.
 # ---------------------------------------------------------------------------
 TELEMT_VERSION="3.5.17"
-TELEMT_SHA256=""
+TELEMT_SHA256_X86_64_GNU="0570762ddcd79530d666b09e955b955bb52c9e134cc8b8ed1a0f50ad28d58a0e"
+TELEMT_SHA256_X86_64_MUSL="f1591635849e0aad31f147692b21726da2f49499aae3ece79f8760c92925133a"
+TELEMT_SHA256_AARCH64_GNU="f0d3d06d029f2b21dc66a44069bcc7bd20d32fcb34b5867c5250cee647785de6"
+TELEMT_SHA256_AARCH64_MUSL="c80b0159b41cf410b2a87cf62676d67a16a537bd7207602b60dd9ce56e14d1f6"
+TELEMT_SHA256="${TELEMT_SHA256:-}"
 
 # Hard gate (S8): an operator who sets REQUIRE_SHA=1 refuses to run a
-# binary whose checksum is not pinned — fail here, before anything else.
-if [ "${REQUIRE_SHA:-}" = "1" ] && [ -z "$TELEMT_SHA256" ]; then
-    printf '%s\n' "[meowstable] ERROR: REQUIRE_SHA=1 but TELEMT_SHA256 is empty — pin the checksum in entrypoint.sh or unset REQUIRE_SHA." >&2
+# binary whose checksum is not pinned — fail here, before anything
+# else. With the built-in pins above this only trips when a pin has
+# been blanked out or the override was emptied deliberately.
+if [ "${REQUIRE_SHA:-}" = "1" ] && [ -z "$TELEMT_SHA256" ] \
+    && { [ -z "$TELEMT_SHA256_X86_64_GNU" ] || [ -z "$TELEMT_SHA256_X86_64_MUSL" ] \
+      || [ -z "$TELEMT_SHA256_AARCH64_GNU" ] || [ -z "$TELEMT_SHA256_AARCH64_MUSL" ]; }; then
+    printf '%s\n' "[meowstable] ERROR: REQUIRE_SHA=1 but no TELEMT_SHA256 pin is available — restore the built-in pins in entrypoint.sh or unset REQUIRE_SHA." >&2
     exit 1
 fi
 
@@ -245,6 +258,148 @@ $_name = \"$(to_lower "$_secret")\""
     done
     IFS="$_old_ifs"
     unset _seen_names _old_ifs _pair _name _secret
+fi
+
+# --- Panel-managed users (v5) ----------------------------------------------
+# panel.py's per-user management persists every panel-created user to
+# panel-users.json in the data dir (the Control API applies changes
+# live; this file is what makes them survive a restart, because the
+# config below is regenerated from scratch on every boot). The emitter
+# validates strictly and prints pre-formatted TOML fragments; ANY error
+# moves the file to panel-users.json.invalid with a loud ERROR and the
+# boot continues without panel users (same contract as B7 settings).
+PANEL_USERS_FILE="${PANEL_USERS_FILE:-}"
+if [ -z "$PANEL_USERS_FILE" ]; then
+    PANEL_USERS_FILE="$DATA_DIR/panel-users.json"
+fi
+export PANEL_USERS_FILE
+PANEL_USER_LINES=""
+PANEL_USER_DISABLED_LINES=""
+PANEL_USER_QUOTA_LINES=""
+PANEL_USER_PERIOD_LINES=""
+PANEL_USER_EXPIRY_LINES=""
+PANEL_USER_CONNS_LINES=""
+PANEL_USER_IPS_LINES=""
+PANEL_USER_ADTAG_LINES=""
+PANEL_USER_RATE_LINES=""
+if [ -f "$PANEL_USERS_FILE" ]; then
+    log "Applying panel-managed users from $PANEL_USERS_FILE"
+    if _ms_users="$(python3 - "$PANEL_USERS_FILE" <<'PYEOF'
+import json, os, re, shlex, sys
+try:
+    with open(sys.argv[1]) as fh:
+        root = json.load(fh)
+    if not isinstance(root, dict) or not isinstance(root.get("users"), dict):
+        raise ValueError("users root is not a JSON object with a 'users' map")
+except Exception as exc:
+    sys.stderr.write(
+        "[meowstable] ERROR: cannot parse panel users %s: %s\n"
+        % (sys.argv[1], exc))
+    sys.exit(3)
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+HEX32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+EXPIRY_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+extra_names = set()
+for pair in os.environ.get("EXTRA_SECRETS", "").split(","):
+    pair = pair.strip()
+    if ":" in pair:
+        extra_names.add(pair.split(":", 1)[0].strip())
+
+def fail(msg):
+    sys.stderr.write("[meowstable] ERROR: panel users: %s\n" % msg)
+    sys.exit(3)
+
+def qkey(name):
+    return '"%s"' % name
+
+def pos_int(value, field, name):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        fail("%s for user %r must be a positive integer" % (field, name))
+    return value
+
+users_lines, disabled, quota, periods = [], [], [], []
+expiry, conns, ips, adtags, rates = [], [], [], [], []
+for name in sorted(root["users"]):
+    entry = root["users"][name]
+    if not NAME_RE.match(name):
+        fail("username %r is not [A-Za-z0-9_.-]{1,64}" % name)
+    if name == "user":
+        fail("username 'user' is reserved for the core secret")
+    if name in extra_names:
+        fail("username %r collides with an EXTRA_SECRETS user" % name)
+    if not isinstance(entry, dict):
+        fail("entry for user %r is not an object" % name)
+    secret = entry.get("secret")
+    if not isinstance(secret, str) or not HEX32_RE.match(secret):
+        fail("secret for user %r must be exactly 32 hex characters" % name)
+    users_lines.append('%s = "%s"' % (qkey(name), secret.lower()))
+    if entry.get("enabled") is False:
+        disabled.append("%s = false" % qkey(name))
+    q = pos_int(entry.get("data_quota_bytes"), "data_quota_bytes", name)
+    if q is not None:
+        quota.append("%s = %d" % (qkey(name), q))
+    period = entry.get("quota_period")
+    if period is not None:
+        if period not in ("daily", "weekly", "monthly"):
+            fail("quota_period for user %r must be daily/weekly/monthly" % name)
+        if q is None:
+            fail("quota_period for user %r requires data_quota_bytes" % name)
+        periods.append('%s = "%s"' % (qkey(name), period))
+    exp = entry.get("expiration_rfc3339")
+    if exp is not None:
+        if not isinstance(exp, str) or not EXPIRY_RE.match(exp):
+            fail("expiration_rfc3339 for user %r is not RFC3339" % name)
+        expiry.append("%s = %s" % (qkey(name), exp))
+    c = pos_int(entry.get("max_tcp_conns"), "max_tcp_conns", name)
+    if c is not None:
+        conns.append("%s = %d" % (qkey(name), c))
+    i = pos_int(entry.get("max_unique_ips"), "max_unique_ips", name)
+    if i is not None:
+        ips.append("%s = %d" % (qkey(name), i))
+    tag = entry.get("user_ad_tag")
+    if tag is not None:
+        if not isinstance(tag, str) or not HEX32_RE.match(tag):
+            fail("user_ad_tag for user %r must be exactly 32 hex characters" % name)
+        adtags.append('%s = "%s"' % (qkey(name), tag.lower()))
+    up = entry.get("rate_limit_up_bps")
+    down = entry.get("rate_limit_down_bps")
+    if up is not None or down is not None:
+        for label, v in (("rate_limit_up_bps", up), ("rate_limit_down_bps", down)):
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int)
+                                  or v < 0 or v > 100000000000):
+                fail("%s for user %r must be an integer in 0..100000000000"
+                     % (label, name))
+        up = up or 0
+        down = down or 0
+        if up == 0 and down == 0:
+            fail("rate limits for user %r need at least one non-zero direction" % name)
+        rates.append("%s = { up_bps = %d, down_bps = %d }" % (qkey(name), up, down))
+
+def emit(var, lines):
+    print("%s=%s" % (var, shlex.quote("\n".join(lines))))
+
+emit("PANEL_USER_LINES", users_lines)
+emit("PANEL_USER_DISABLED_LINES", disabled)
+emit("PANEL_USER_QUOTA_LINES", quota)
+emit("PANEL_USER_PERIOD_LINES", periods)
+emit("PANEL_USER_EXPIRY_LINES", expiry)
+emit("PANEL_USER_CONNS_LINES", conns)
+emit("PANEL_USER_IPS_LINES", ips)
+emit("PANEL_USER_ADTAG_LINES", adtags)
+emit("PANEL_USER_RATE_LINES", rates)
+PYEOF
+)"; then
+        eval "$_ms_users"
+        log "Panel-managed users applied."
+    else
+        log "ERROR: panel users file is corrupt — moved aside to $PANEL_USERS_FILE.invalid; continuing without panel-managed users."
+        mv "$PANEL_USERS_FILE" "$PANEL_USERS_FILE.invalid"
+    fi
+    unset _ms_users
 fi
 
 # --- Sponsor ---------------------------------------------------------------
@@ -439,6 +594,38 @@ EOF
     if [ -n "$EXTRA_USER_LINES" ]; then
         printf '%s\n' "$EXTRA_USER_LINES"
     fi
+    # Panel-managed users (v5): secrets join [access.users]; their
+    # limits land in the [access] maps Telemt 3.5.17 documents
+    # (user_enabled / user_data_quota / user_quota_periods /
+    # user_expirations / user_max_tcp_conns / user_max_unique_ips /
+    # user_ad_tags / user_rate_limits).
+    if [ -n "$PANEL_USER_LINES" ]; then
+        printf '%s\n' "$PANEL_USER_LINES"
+    fi
+    if [ -n "$PANEL_USER_DISABLED_LINES" ]; then
+        printf '\n[access.user_enabled]\n%s\n' "$PANEL_USER_DISABLED_LINES"
+    fi
+    if [ -n "$PANEL_USER_QUOTA_LINES" ]; then
+        printf '\n[access.user_data_quota]\n%s\n' "$PANEL_USER_QUOTA_LINES"
+    fi
+    if [ -n "$PANEL_USER_PERIOD_LINES" ]; then
+        printf '\n[access.user_quota_periods]\n%s\n' "$PANEL_USER_PERIOD_LINES"
+    fi
+    if [ -n "$PANEL_USER_EXPIRY_LINES" ]; then
+        printf '\n[access.user_expirations]\n%s\n' "$PANEL_USER_EXPIRY_LINES"
+    fi
+    if [ -n "$PANEL_USER_CONNS_LINES" ]; then
+        printf '\n[access.user_max_tcp_conns]\n%s\n' "$PANEL_USER_CONNS_LINES"
+    fi
+    if [ -n "$PANEL_USER_IPS_LINES" ]; then
+        printf '\n[access.user_max_unique_ips]\n%s\n' "$PANEL_USER_IPS_LINES"
+    fi
+    if [ -n "$PANEL_USER_ADTAG_LINES" ]; then
+        printf '\n[access.user_ad_tags]\n%s\n' "$PANEL_USER_ADTAG_LINES"
+    fi
+    if [ -n "$PANEL_USER_RATE_LINES" ]; then
+        printf '\n[access.user_rate_limits]\n%s\n' "$PANEL_USER_RATE_LINES"
+    fi
     if is_true "$WEB_ENABLED"; then
         cat <<EOF
 
@@ -527,6 +714,7 @@ if [ -n "$PANEL_PORT" ]; then
     SPONSOR_ENABLED="$SPONSOR_ENABLED" EXTRA_SECRETS="${EXTRA_SECRETS:-}" \
     SUPPORT_HANDLE="$SUPPORT_HANDLE" \
     MTPROXY_PORT="$MTPROXY_PORT" DATA_DIR="$DATA_DIR" \
+    PANEL_USERS_FILE="$PANEL_USERS_FILE" \
     TELEMT_API_PORT="$TELEMT_API_PORT" TELEMT_API_TOKEN="$TELEMT_API_TOKEN" \
     UNKNOWN_SNI_MASK="$UNKNOWN_SNI_MASK" \
     PANEL_PASSWORD="${PANEL_PASSWORD:-}" PANEL_SETTINGS_FILE="$PANEL_SETTINGS_FILE" \
@@ -550,6 +738,17 @@ else
 fi
 ASSET="telemt-${TELEMT_ARCH}-linux-${TELEMT_LIBC}.tar.gz"
 URL="https://github.com/telemt/telemt/releases/download/${TELEMT_VERSION}/${ASSET}"
+
+# Select the built-in pin for this exact asset (an explicit
+# TELEMT_SHA256 from the environment always wins).
+if [ -z "$TELEMT_SHA256" ]; then
+    case "$ASSET" in
+        telemt-x86_64-linux-gnu.tar.gz)   TELEMT_SHA256="$TELEMT_SHA256_X86_64_GNU" ;;
+        telemt-x86_64-linux-musl.tar.gz)  TELEMT_SHA256="$TELEMT_SHA256_X86_64_MUSL" ;;
+        telemt-aarch64-linux-gnu.tar.gz)  TELEMT_SHA256="$TELEMT_SHA256_AARCH64_GNU" ;;
+        telemt-aarch64-linux-musl.tar.gz) TELEMT_SHA256="$TELEMT_SHA256_AARCH64_MUSL" ;;
+    esac
+fi
 
 # Binary cache on the data volume (audit missing-feature #1): the
 # install dir lives in the ephemeral container layer, so without this
@@ -576,7 +775,7 @@ if [ ! -x "$BIN_DIR/telemt" ]; then
             || die "sha256 mismatch for $ASSET — refusing to run an unverified binary."
         log "sha256 verified."
     else
-        log "WARNING: TELEMT_SHA256 is not pinned; skipping checksum verification."
+        log "WARNING: no TELEMT_SHA256 pin exists for asset $ASSET; skipping checksum verification."
         log "Downloaded tarball sha256 (pin this in entrypoint.sh): $(sha256sum "$tmp/$ASSET" | awk '{print $1}')"
     fi
     tar -xzf "$tmp/$ASSET" -C "$tmp"

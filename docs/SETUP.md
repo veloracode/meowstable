@@ -49,9 +49,10 @@ minutes for a rebuild (see the runbook at the end).
   - `WEB_ENABLED` = `false` for now (turn on in step 3 if doing Lane B)
   - optional: `TELEMT_API_TOKEN` = a random Bearer token for Telemt's
     loopback Control API (the panel sends it automatically), and
-    `REQUIRE_SHA` = `1` once you have pinned `TELEMT_SHA256` in
-    `entrypoint.sh` — with `REQUIRE_SHA=1` the service refuses to boot
-    on an unpinned checksum instead of only warning.
+    `REQUIRE_SHA` = `1` — the Telemt 3.5.17 checksums are pinned in
+    `entrypoint.sh` (computed from the official release assets), the
+    download is always verified against them, and `REQUIRE_SHA=1`
+    additionally refuses to boot if a pin is ever missing.
 - [ ] Service → Settings → Networking:
   - **TCP Proxy**: add, target port **3128**. Note the assigned domain
     and port (e.g. `example.proxy.rlwy.net` : `44321`) — these are what
@@ -59,7 +60,7 @@ minutes for a rebuild (see the runbook at the end).
     TCP proxy.
   - **Public Networking (HTTPS domain)**: generate a domain for the
     service. Railway routes it to `$PORT`, where `panel.py` answers
-    `/health` (the healthcheck in `railway.toml` uses it).
+    `/health` (the healthcheck in `railway.json` uses it).
 - [ ] Set two more variables from the values you just got:
   - `PUBLIC_HOST` = the TCP proxy domain
   - `PUBLIC_PORT` = the TCP proxy port
@@ -81,6 +82,34 @@ inbound **TCP-proxy** connection wakes a sleeping service is
 first connect after idle and needs an always-on (paid) plan. Date any
 cost assumption — Railway has changed these terms before and can
 again.
+
+### 1b. (Optional) Publish your deployment as a Railway template
+
+Once Lane A works end-to-end, you can freeze it into a one-click
+template so the *next* deployment (yours, or a friend's) skips most
+of step 1. This is an operator step in Railway's dashboard — a repo
+cannot publish a template by itself. About five minutes:
+
+- [ ] In the Railway project from step 1, open the project's
+      template creation flow (project menu → create/publish a
+      template from this project).
+- [ ] In the template editor, keep the service as-is (it builds
+      from `railway.json`: Dockerfile + `/health` healthcheck) and
+      review the variables. Keep `USER_SECRET` and `PANEL_PASSWORD`
+      as **required** variables the deployer fills in — never bake
+      real values into a template. Mark `SPONSOR_ENABLED` and
+      `WEB_ENABLED` as `false` defaults, matching step 1.
+- [ ] Publish the template. Railway gives it a template page URL
+      (`https://railway.com/template/<code>`). The template is
+      effectively unlisted until you share that URL.
+- [ ] Swap the README's Deploy button target from the repo-import
+      link to your template URL, so future deploys start from the
+      template instead.
+- [ ] Still manual after a template deploy (Railway cannot define
+      these repo-side): adding the TCP Proxy (target 3128), noting
+      its domain/port into `PUBLIC_HOST`/`PUBLIC_PORT`, and the
+      phone test. The template removes the build/variable typing,
+      not the networking steps.
 
 ## 2. Landing gist
 

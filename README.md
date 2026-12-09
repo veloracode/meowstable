@@ -1,85 +1,103 @@
 # MeowStable
 
-A small, honest kit for running a **personal Telegram MTProto proxy** on
-free hosting — designed to *stay up*, and to be *rebuildable in minutes*
-when (not if) a free host kills it.
+[![Release](https://img.shields.io/github/v/release/veloracode/meowstable)](https://github.com/veloracode/meowstable/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Telemt](https://img.shields.io/badge/Telemt-3.5.17-blue.svg)](https://github.com/telemt/telemt/releases/tag/3.5.17)
+[![Tests](https://img.shields.io/badge/tests-local%20suite%20passing-brightgreen.svg)](tests/)
 
-It wraps [Telemt](https://github.com/telemt/telemt) (pinned to 3.5.17),
-the most actively maintained open-source MTProxy implementation, with:
+**یک کیت کوچک و صادقانه برای اجرای پروکسی شخصی MTProto تلگرام روی هاست رایگان** — طراحی‌شده برای اینکه *بالا بماند* و وقتی هاست رایگان سرویس را کشت (که می‌کشد)، *در چند دقیقه از نو ساخته شود*.
 
-- a container that configures itself from environment variables,
-- a Cloudflare Worker that fronts Telemt's WEB mode,
-- a landing page in a GitHub Gist that always carries fresh links,
-- a watchdog that checks the endpoints and updates that page.
+MeowStable دور [Telemt](https://github.com/telemt/telemt) (نسخه 3.5.17، با چک‌سام پین‌شده و راستی‌آزمایی هنگام دانلود) می‌پیچد و این‌ها را اضافه می‌کند:
 
-## Architecture
+- **پنل مدیریت فارسی و راست‌چین** — بدون هیچ وابستگی خارجی؛ فونت و همه‌چیز داخل خود فایل است.
+- **مدیریت کاربر جدا (تازه در v5)** — برای هر نفر: سکرت جدا، سقف حجم (کلی/روزانه/هفتگی/ماهانه)، انقضا، سقف اتصال و IP، سقف سرعت، لینک‌های ee/dd جدا و **صفحه شخصی کاربر** (لینک + QR + حجم باقی‌مانده) با توکن غیرقابل‌حدس.
+- **اسپانسر کانال (BlueKnight و هر کانال دیگر)** — تگ تبلیغاتی در پنل + ویزارد قدم‌به‌قدم راه‌اندازی: SNI ← اسپانسر ← ثبت در ‎@MTProxybot‎ ← تست با حساب غیرعضو.
+- **چرخش SNI بدون بیرون‌ماندن کاربرها** — دامنه قدیمی در فهرست اضافه می‌ماند و لینک‌های قبلی زنده می‌مانند.
+- **صفحه ثابت (لندینگ) در گیست گیت‌هاب** — تنها لینکی که کاربرها نگه می‌دارند؛ واچ‌داگ هر ۳۰ دقیقه لینک‌های تازه را همان‌جا می‌گذارد.
+- **لاین دوم WEB** از مسیر ورکر کلودفلر، برای روزهایی که مسیر اصلی بسته است.
+- **امنیت پنل** — ورود دومرحله‌ای TOTP (اختیاری)، پشتیبان کامل رمزنگاری‌شده (تنظیمات + کاربران + سکرت اصلی)، و ران‌بوک بازسازی اضطراری زیر ۱۵ دقیقه.
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https://github.com/veloracode/meowstable)
+
+## چرا MeowStable؟ مقایسه با یک ستاپ معمولی تک‌لینکی
+
+| | ستاپ معمولی (یک لینک برای همه) | MeowStable |
+| --- | --- | --- |
+| لینک لو برود | همه با همان لینک وصل‌اند؛ چاره فقط عوض‌کردن سکرت و قطع‌شدن همه است | هر کاربر سکرت جدا دارد؛ فقط همان یکی چرخانده/حذف می‌شود |
+| سقف حجم و انقضا | ندارد — یک نفر می‌تواند همه پهنای باند را بخورد | برای هر کاربر: حجم، دوره، انقضا، سقف اتصال/IP/سرعت (از API خود Telemt) |
+| هاست سرویس را بکشد | همه‌چیز از صفر، با دست و از حافظه | پشتیبان رمزنگاری‌شده + ران‌بوک بازسازی؛ کاربرها از همان لینک لندینگ برمی‌گردند |
+| SNI بسته شود | همه لینک‌های ee می‌میرند تا لینک تازه به تک‌تک افراد برسد | دامنه قدیمی در فهرست چرخش می‌ماند؛ لینک تازه خودکار روی لندینگ می‌نشیند |
+| اسپانسر کانال | دستی، پرخطا، و معمولاً ناتمام (Set promotion جا می‌افتد) | ویزارد چهارقدمه داخل پنل با دکمه‌های کپی مقادیر ثبت و چک‌لیست صادقانه تست |
+| وضعیت سرویس | «کار نمی‌کنه» و حدس و گمان | دکتر سلامت داخل پنل، نمودار ترافیک، واچ‌داگ بیرونی با هشدار و سوییچ «مرده» (dead-man) |
+| اعتماد به باینری | دانلود بدون بررسی | Telemt پین‌شده با sha256 هر چهار معماری؛ باینری قبل از اجرا راستی‌آزمایی می‌شود |
+
+## معماری
 
 ```
                         ┌────────────────────────────────────────────┐
-   Telegram apps        │  Railway service (Dockerfile + entrypoint) │
-   ── native ee/dd ───► │  TCP proxy ─► Telemt :3128                 │
-   (Lane A)             │  HTTPS domain ─► panel.py :$PORT           │
+   اپ‌های تلگرام        │  سرویس Railway (Dockerfile + entrypoint)  │
+   ── ee/dd نیتیو ────► │  TCP proxy ─► Telemt :3128                 │
+   (لاین A)             │  دامنه HTTPS ─► panel.py :$PORT            │
                         └────────────────────────────────────────────┘
-   Telegram Desktop     ┌────────────────────────────────────────────┐
-   ── WEB (Lane B) ───► │  Cloudflare Worker (TLS termination)       │
-                        │    ─► Railway HTTPS domain ─► panel.py     │
-                        │    ─► Telemt WEB listener :18080           │
+   تلگرام دسکتاپ        ┌────────────────────────────────────────────┐
+   ── WEB (لاین B) ──►  │  ورکر کلودفلر (پایان TLS)                  │
+                        │    ─► دامنه HTTPS ری‌لوی ─► panel.py       │
+                        │    ─► شنونده WEB تلمت :18080               │
                         └────────────────────────────────────────────┘
 
-   Users always open ONE link: the gist landing page.
-   GitHub Actions watchdog (every 30 min) ── PATCH ─► the gist.
+   کاربر همیشه فقط یک لینک را باز می‌کند: صفحه لندینگ گیست.
+   واچ‌داگ GitHub Actions (هر ۳۰ دقیقه) ── PATCH ──► گیست.
 ```
 
-The one idea that matters: **links die, the landing page must not.**
-Hosts get banned, ports change, SNI domains get blocked — the gist URL
-is the only thing users bookmark, and the watchdog keeps its contents
-fresh.
+ایده اصلی یکی است: **لینک‌ها می‌میرند؛ صفحه لندینگ نباید بمیرد.** هاست بن می‌کند، پورت عوض می‌شود، SNI بسته می‌شود — آدرس گیست تنها چیزی است که کاربر نگه می‌دارد و واچ‌داگ محتوایش را تازه نگه می‌دارد.
 
-## Quick start
+## شروع سریع
 
-Follow **[docs/SETUP.md](docs/SETUP.md)** in order. It covers:
+به ترتیب **[docs/SETUP.md](docs/SETUP.md)** را انجام دهید: دیپلوی Railway (متغیرها، TCP Proxy روی 3128، دامنه HTTPS)، لندینگ گیست، ورکر WEB، واچ‌داگ، ثبت اسپانسر و تست واقعی‌اش، چرخش SNI و ران‌بوک بازسازی. اگر سرویس آماده‌ای دارید، SETUP بخش 1b ساخت «تمپلیت Railway» از همان دیپلوی را هم در پنج دقیقه توضیح می‌دهد.
 
-1. Railway deploy (env vars, TCP proxy on 3128, HTTPS domain),
-2. Cloudflare Worker deploy for the WEB lane,
-3. Creating the gist landing page,
-4. Watchdog secrets,
-5. Registering with @MTProxybot and setting the sponsored channel,
-6. Verifying the sponsor actually shows (native link, non-subscriber,
-   ~1 hour),
-7. SNI choice and rotation, and a rebuild-from-scratch runbook.
+## اعتماد و امنیت
 
-## Repository layout
+- چک‌سام‌های Telemt 3.5.17 برای هر چهار فایل انتشار رسمی در `entrypoint.sh` پین شده‌اند (از فایل‌های رسمی محاسبه شده‌اند؛ باینری x86_64 اجرا و نسخه‌اش تأیید شده) و دانلود همیشه با آن‌ها راستی‌آزمایی می‌شود. `REQUIRE_SHA=1` همچنان در دسترس است.
+- مدل تهدید، فهرست سکرت‌ها، شرح صادقانه طرح رمزنگاری پشتیبان (ساخت کتابخانه استاندارد پایتون است، نه یک AEAD استانداردشده) و محدودیت‌های شناخته‌شده: **[SECURITY.md](SECURITY.md)**.
+- پنل فقط کتابخانه استاندارد پایتون است؛ هیچ پکیج شخص ثالثی نصب نمی‌شود و هیچ تله‌متری‌ای وجود ندارد.
 
-| Path | What |
+## محدودیت‌های صادقانه
+
+- **هاست رایگان قابل پس‌گرفتن است.** قوانین Railway پروکسی را ممنوع می‌کند؛ کلودفلر قبلاً رله‌های ورکر را بسته است؛ هر پلن رایگانی در این طراحی می‌تواند عوض شود یا برود. جواب MeowStable بازسازی سریع و تمرین‌شده است — نه مخفی‌کاری و نه وعده.
+- **تضمین طول عمر نیست.** هیچ گزارش منتشرشده‌ای از یک MTProxy رایگان که ۳+ ماه دست‌نخورده زنده مانده باشد پیدا نکردیم. نگه‌داری می‌خواهد.
+- **اسپانسر روی لاین نیتیو مطمئن است**؛ روی WEB بهترین‌تلاش است (بهترین تلاش = گاهی می‌رسد، گاهی نه).
+- **مقیاس شخصی است:** یک مدیر و چند کاربر، نه لیست عمومی پروکسی.
+- قطعی سراسری اینترنت، هر طراحی‌ای در این کلاس را می‌خواباند.
+
+## نقشه مخزن
+
+| مسیر | چیست |
 | --- | --- |
-| `Dockerfile`, `entrypoint.sh`, `panel.py` | Lane A image: downloads pinned Telemt, generates `telemt.toml` from env, serves `/health` + WEB relay |
-| `telemt.toml.example` | Annotated reference config (Telemt 3.5.17 schema) |
-| `railway.toml` | Railway build + healthcheck |
-| `worker/` | Lane B Cloudflare Worker + deploy guide |
-| `landing/` | Landing-page generator + state file format |
-| `watchdog/`, `.github/workflows/watchdog.yml` | Scheduled health checks + gist updates |
-| `decoy/` | The believable little website both lanes hide behind |
-| `tests/` | Local checks — run `tests/run_all.sh` |
+| `Dockerfile`, `entrypoint.sh`, `panel.py`, `panel_ui.html` | ایمیج لاین A: دانلود Telemt پین‌شده، ساخت `telemt.toml` از env و فایل‌های پنل، سرویس `/health` + رله WEB + پنل |
+| `telemt.toml.example` | کانفیگ مرجع حاشیه‌نویسی‌شده (اسکیمای Telemt 3.5.17) |
+| `railway.json` | کانفیگ Railway (بیلد Dockerfile + هلس‌چک `/health`) — جایگزین `railway.toml` قبلی |
+| `worker/` | ورکر کلودفلر لاین B + راهنمای دیپلوی |
+| `landing/` | سازنده صفحه لندینگ + قالب فایل وضعیت |
+| `watchdog/`, `.github/workflows/watchdog.yml` | چک سلامت زمان‌بندی‌شده + به‌روزرسانی گیست |
+| `decoy/` | وب‌سایت کوچک و باورپذیری که هر دو لاین پشتش پنهان می‌شوند |
+| `docs/SETUP.md`, `docs/REDEPLOY.md` | چک‌لیست راه‌اندازی + ران‌بوک بازسازی اضطراری |
+| `SECURITY.md`, `CHANGELOG.md` | مدل امنیتی و حدود صادقانه + تاریخچه نسخه‌ها |
+| `tests/` | تست‌های محلی — `tests/run_all.sh` |
 
-## Honest limits
+## مجوز
 
-- **Free tiers are revocable.** Railway's AUP prohibits proxies;
-  Cloudflare has blocked Worker relays before; every free plan in this
-  design can change or vanish. MeowStable's answer is a fast, rehearsed
-  rebuild — not stealth, and not a promise.
-- **No longevity guarantee.** We found no published report of *any*
-  free-host MTProxy living 3+ months untouched. Expect maintenance.
-- **Sponsored channel is a native-lane feature.** Over the WEB lane its
-  delivery is best-effort (see `worker/README.md`).
-- **Scale is personal.** This is sized for one operator and a handful of
-  users, not for public proxy lists.
-- A national-level shutdown defeats every design in this class.
+کد خود MeowStable **MIT** است (`LICENSE`). **Telemt MIT نیست** — هنگام دیپلوی از مخزن خودش دانلود می‌شود و تحت مجوز خودش می‌ماند؛ این کیت چیزی از Telemt را بازتوزیع نمی‌کند.
 
-## License
+---
 
-The MeowStable kit's own code is **MIT** (see `LICENSE`).
+## English summary
 
-**Telemt itself is NOT MIT.** Telemt is downloaded at deploy time from
-its own repository and remains under its own license (see
-`LICENSING.md`/`LICENSE` in the Telemt release). Nothing in this kit
-redistributes Telemt.
+**MeowStable** is a small, honest kit for running a *personal* Telegram MTProto proxy on free hosting, built to *stay up* and to be *rebuildable in minutes* when a free host kills it. It wraps [Telemt](https://github.com/telemt/telemt) 3.5.17 (pinned, sha256-verified for all four release assets) with:
+
+- a Persian RTL admin panel (stdlib-only Python, zero third-party packages, zero telemetry),
+- **per-user management (new in v5):** individual secrets, byte quotas (total/daily/weekly/monthly), expiry, connection/IP/rate limits via Telemt's own Control API, per-user ee/dd links and a token-gated personal page (links + QR + remaining quota),
+- a guided setup wizard (SNI → sponsor → @MTProxybot registration → non-subscriber test) for the sponsored channel,
+- SNI rotation that keeps old ee links alive, a gist-hosted landing page users bookmark once, a Cloudflare Worker WEB lane, an external watchdog with a dead-man's switch,
+- optional panel TOTP 2FA and a passphrase-encrypted full backup (settings + users + core secret) with a sub-15-minute panic-rebuild runbook (`docs/REDEPLOY.md`).
+
+Deploy: the button above starts Railway's repo-import flow; then follow `docs/SETUP.md`. Security model and honest limits: `SECURITY.md`. Changelog: `CHANGELOG.md`. License: MIT for the kit; Telemt remains under its own license and is downloaded at deploy time, never redistributed.

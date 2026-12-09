@@ -22,6 +22,7 @@ run python3 tests/test_panel.py
 run python3 tests/test_round6.py
 run python3 tests/test_v3.py
 run python3 tests/test_v4.py
+run python3 tests/test_v5.py
 run bash tests/test_syntax.sh
 
 if [ "$overall" -eq 0 ]; then
